@@ -255,6 +255,19 @@ body.is-reordering-columns * {
   color: var(--text-normal);
 }
 
+.board-column-title-input {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+  font-size: 13px;
+  padding: 2px 6px;
+  height: 24px;
+  border-radius: 4px;
+  border: 1px solid var(--interactive-accent);
+  background: var(--background-primary);
+  color: var(--text-normal);
+}
+
 .board-column-count {
   font-size: 11px;
   background: var(--background-modifier-hover);

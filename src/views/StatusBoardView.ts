@@ -1,5 +1,6 @@
 import {
   Notice,
+  TFile,
   TFolder,
   TextComponent,
   TextFileView,
@@ -444,7 +445,7 @@ export class StatusBoardView extends TextFileView {
       dot.style.backgroundColor = column.color;
     }
 
-    headerLeft.createSpan({
+    const titleEl = headerLeft.createSpan({
       cls: "board-column-title",
       text: column.title,
     });
@@ -463,7 +464,13 @@ export class StatusBoardView extends TextFileView {
     setIcon(optionsBtn, "more-horizontal");
     optionsBtn.addEventListener("click", (e) => {
       e.stopPropagation();
-      this.toggleColumnMenu(optionsBtn, boardFolderPath, column, columnIndex);
+      this.toggleColumnMenu(
+        optionsBtn,
+        titleEl,
+        boardFolderPath,
+        column,
+        columnIndex
+      );
     });
 
     const addCardBtn = headerActions.createEl("button", {
@@ -579,6 +586,7 @@ export class StatusBoardView extends TextFileView {
 
   private toggleColumnMenu(
     triggerBtn: HTMLElement,
+    titleEl: HTMLElement,
     boardFolderPath: string,
     column: StatusColumn,
     columnIndex: number
@@ -592,6 +600,21 @@ export class StatusBoardView extends TextFileView {
 
     const menuEl = document.createElement("div");
     menuEl.className = "board-column-menu";
+
+    const renameItem = menuEl.createEl("button", {
+      cls: "board-column-menu-item",
+    });
+    const renameIconSpan = renameItem.createSpan({
+      cls: "board-column-menu-icon",
+    });
+    setIcon(renameIconSpan, "pencil");
+    renameItem.createSpan({ text: "Rename" });
+
+    renameItem.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.closeColumnMenu();
+      this.startInlineColumnRename(titleEl, boardFolderPath, column, columnIndex);
+    });
 
     const deleteItem = menuEl.createEl("button", {
       cls: "board-column-menu-item",
@@ -657,6 +680,112 @@ export class StatusBoardView extends TextFileView {
     this.activeColumnMenu.triggerBtn.classList.remove("is-active");
     this.activeColumnMenu.menuEl.remove();
     this.activeColumnMenu = null;
+  }
+
+  private startInlineColumnRename(
+    titleEl: HTMLElement,
+    boardFolderPath: string,
+    column: StatusColumn,
+    columnIndex: number
+  ): void {
+    const parent = titleEl.parentElement;
+    if (!parent) return;
+
+    const input = document.createElement("input");
+    input.type = "text";
+    input.value = column.title;
+    input.className = "board-column-title-input";
+    titleEl.replaceWith(input);
+    input.focus();
+    input.select();
+
+    let finished = false;
+    const finish = async (commit: boolean) => {
+      if (finished) return;
+      finished = true;
+      const nextTitle = input.value.trim();
+      if (!commit || !nextTitle || nextTitle === column.title) {
+        input.replaceWith(titleEl);
+        return;
+      }
+      await this.renameColumn(boardFolderPath, column, columnIndex, nextTitle);
+    };
+
+    input.addEventListener("pointerdown", (e) => e.stopPropagation());
+    input.addEventListener("click", (e) => e.stopPropagation());
+    input.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Enter") {
+        e.preventDefault();
+        void finish(true);
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        void finish(false);
+      }
+    });
+    input.addEventListener("blur", () => {
+      void finish(true);
+    });
+  }
+
+  private async renameColumn(
+    boardFolderPath: string,
+    column: StatusColumn,
+    columnIndex: number,
+    nextTitle: string
+  ): Promise<void> {
+    const target = this.boardConfig.columns[columnIndex];
+    if (!target || target.id !== column.id) return;
+
+    const duplicate = this.boardConfig.columns.some(
+      (col, idx) =>
+        idx !== columnIndex &&
+        col.title.trim().toLowerCase() === nextTitle.toLowerCase()
+    );
+    if (duplicate) {
+      new Notice(`A column named "${nextTitle}" already exists`);
+      this.refresh();
+      return;
+    }
+
+    const oldFolderPath = this.noteService.resolveColumnFolder(
+      boardFolderPath,
+      target
+    );
+    const newFolderName = this.noteService.sanitizeName(nextTitle, target.id);
+    const newFolderPath = this.noteService.joinPath(
+      boardFolderPath,
+      newFolderName
+    );
+
+    let activeFolder = this.app.vault.getAbstractFileByPath(oldFolderPath);
+    if (
+      activeFolder instanceof TFolder &&
+      oldFolderPath !== newFolderPath &&
+      !this.app.vault.getAbstractFileByPath(newFolderPath)
+    ) {
+      await this.app.fileManager.renameFile(activeFolder, newFolderPath);
+      activeFolder = this.app.vault.getAbstractFileByPath(newFolderPath);
+    }
+
+    const statusProperty = this.getSettings().statusProperty;
+    if (activeFolder instanceof TFolder) {
+      for (const child of activeFolder.children) {
+        if (child instanceof TFile && child.extension === "md") {
+          await this.app.fileManager.processFrontMatter(
+            child,
+            (fm: Record<string, unknown>) => {
+              fm[statusProperty] = nextTitle;
+            }
+          );
+        }
+      }
+    }
+
+    target.title = nextTitle;
+    this.requestSave();
+    this.refresh();
+    new Notice(`Renamed column to "${nextTitle}"`);
   }
 
   private async deleteColumn(

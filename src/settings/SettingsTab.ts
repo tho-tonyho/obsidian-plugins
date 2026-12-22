@@ -1,6 +1,7 @@
 import { App, PluginSettingTab, Setting } from "obsidian";
 import StatusBoardPlugin from "../main";
 import { StatusColumn } from "../types";
+import { renderSorterSettings } from "./SorterSettings";
 
 export class StatusBoardSettingTab extends PluginSettingTab {
   private plugin: StatusBoardPlugin;
@@ -76,6 +77,8 @@ export class StatusBoardSettingTab extends PluginSettingTab {
       cls: "settings-columns-list",
     });
     this.renderColumnsList(columnsContainer);
+
+    renderSorterSettings(containerEl, this.plugin);
   }
 
   private renderColumnsList(container: HTMLElement): void {

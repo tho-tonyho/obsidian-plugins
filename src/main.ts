@@ -1,4 +1,11 @@
-import { Plugin, TFile, TFolder, WorkspaceLeaf } from "obsidian";
+import {
+  Notice,
+  Plugin,
+  TFile,
+  TFolder,
+  WorkspaceLeaf,
+  requestUrl,
+} from "obsidian";
 import {
   BOARD_FILE_EXTENSION,
   DEFAULT_SETTINGS,
@@ -13,6 +20,11 @@ import { StatusBoardSettingTab } from "./settings/SettingsTab";
 import { CreateBoardModal } from "./modals/CreateBoardModal";
 import { BoardPickerModal } from "./modals/BoardPickerModal";
 import { NoteEmojiManager } from "./views/NoteEmojiManager";
+import { Post, localOllamaUrl } from "./sorter/classifier";
+import { splitNote } from "./sorter/chunker";
+import { mergeSorterSettings } from "./sorter/state";
+import { FilingService } from "./sorter/FilingService";
+import { SortModal } from "./sorter/SortModal";
 
 export default class StatusBoardPlugin extends Plugin {
   public settings: StatusBoardSettings;
@@ -69,6 +81,16 @@ export default class StatusBoardPlugin extends Plugin {
 
     this.registerEvent(
       this.app.workspace.on("file-menu", (menu, file) => {
+        if (file instanceof TFile && file.extension === "md") {
+          menu.addItem((item) => {
+            item
+              .setTitle("Sort note into destinations")
+              .setIcon("list-tree")
+              .onClick(() => {
+                void this.openSorter(file);
+              });
+          });
+        }
         if (file instanceof TFolder) {
           const existingBoard = this.noteService.findBoardFileInFolder(file.path);
           if (existingBoard) {
@@ -94,6 +116,17 @@ export default class StatusBoardPlugin extends Plugin {
         }
       })
     );
+
+    this.addCommand({
+      id: "sort-active-note",
+      name: "Sort active note into destinations",
+      checkCallback: (checking) => {
+        const file = this.app.workspace.getActiveFile();
+        if (!file || file.extension !== "md") return false;
+        if (!checking) void this.openSorter(file);
+        return true;
+      },
+    });
 
     this.addSettingTab(new StatusBoardSettingTab(this.app, this));
 
@@ -174,6 +207,7 @@ export default class StatusBoardPlugin extends Plugin {
     if (!this.settings.boardFolders || typeof this.settings.boardFolders !== "object") {
       this.settings.boardFolders = {};
     }
+    this.settings.sorter = mergeSorterSettings(saved?.sorter);
   }
 
   public async saveSettings(): Promise<void> {
@@ -198,6 +232,50 @@ export default class StatusBoardPlugin extends Plugin {
         leaf.view.refresh();
       }
     }
+  }
+
+  private readonly post: Post = async (url, body) => {
+    const response = await requestUrl({
+      url,
+      method: "POST",
+      contentType: "application/json",
+      body: JSON.stringify(body),
+      throw: false,
+    });
+    if (response.status >= 400) {
+      throw new Error(response.json?.error ?? `HTTP ${response.status}`);
+    }
+    return response.json;
+  };
+
+  private async openSorter(file: TFile): Promise<void> {
+    const sorter = this.settings.sorter;
+    if (sorter.destinations.length === 0) {
+      new Notice("Add sorting destinations in Status Board settings first");
+      return;
+    }
+    if (localOllamaUrl(sorter.ollamaUrl) === null) {
+      new Notice("Ollama URL must be local");
+      return;
+    }
+    const chunks = splitNote(await this.app.vault.read(file));
+    if (chunks.length === 0) {
+      new Notice("Nothing to sort");
+      return;
+    }
+    new SortModal({
+      app: this.app,
+      source: file,
+      chunks,
+      getSettings: () => this.settings.sorter,
+      save: () => this.saveData(this.settings),
+      filing: new FilingService(
+        this.app,
+        this.noteService,
+        () => this.settings.columns
+      ),
+      post: this.post,
+    }).open();
   }
 
   public openCreateBoardModal(parentFolderPath?: string): void {

@@ -587,3 +587,105 @@ body.is-reordering-columns * {
   color: var(--text-normal);
   background: var(--background-modifier-hover);
 }
+
+/* Note sorter */
+.sorter-content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-3);
+}
+
+.sorter-header {
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.sorter-chunk {
+  margin: 0;
+  max-height: 40vh;
+  overflow-y: auto;
+  padding: var(--size-4-3);
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: var(--font-text);
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  user-select: text;
+}
+
+.sorter-warnings {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--size-4-2);
+}
+
+.sorter-warning {
+  padding: 2px var(--size-4-2);
+  font-size: var(--font-ui-smaller);
+  color: var(--text-warning);
+  background: var(--background-modifier-error-hover);
+  border-radius: var(--radius-s);
+}
+
+.sorter-status {
+  color: var(--text-muted);
+}
+
+.sorter-error {
+  padding: var(--size-4-2) var(--size-4-3);
+  color: var(--text-error);
+  background: var(--background-modifier-error-hover);
+  border-radius: var(--radius-s);
+}
+
+.sorter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--size-4-2);
+}
+
+.sorter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--size-4-2);
+}
+
+.sorter-chip.is-chosen {
+  color: var(--text-on-accent);
+  background: var(--interactive-accent);
+  border-color: var(--interactive-accent);
+}
+
+.sorter-chip-key {
+  font-size: var(--font-ui-smaller);
+  opacity: 0.7;
+}
+
+.sorter-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--size-4-2);
+}
+
+.sorter-hint {
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
+}
+
+.sorter-summary {
+  font-size: var(--font-ui-large);
+}
+
+.sorter-destination {
+  margin-bottom: var(--size-4-4);
+  padding: var(--size-4-2) var(--size-4-4);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+}
+
+.sorter-textarea {
+  width: 100%;
+  min-height: 80px;
+}

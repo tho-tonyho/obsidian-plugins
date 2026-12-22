@@ -1,4 +1,5 @@
 import { TFile } from "obsidian";
+import { DEFAULT_SORTER_SETTINGS, SorterSettings } from "./sorter/types";
 
 export const BOARD_FILE_EXTENSION = "board";
 
@@ -48,6 +49,7 @@ export interface StatusBoardSettings {
   columns: StatusColumn[];
   showTags: boolean;
   showPreview: boolean;
+  sorter: SorterSettings;
 }
 
 export const DEFAULT_COLUMNS: StatusColumn[] = [
@@ -63,6 +65,7 @@ export const DEFAULT_SETTINGS: StatusBoardSettings = {
   columns: DEFAULT_COLUMNS.map((col) => ({ ...col })),
   showTags: true,
   showPreview: true,
+  sorter: { ...DEFAULT_SORTER_SETTINGS, destinations: [], filed: [] },
 };
 
 export interface CardData {

@@ -524,7 +524,7 @@ export class NoteService {
     return false;
   }
 
-  private getUniqueFilePath(
+  public getUniqueFilePath(
     folderPath: string,
     baseName: string,
     extension: string

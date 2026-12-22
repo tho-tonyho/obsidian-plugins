@@ -6,10 +6,11 @@
   "scripts": {
     "dev": "node esbuild.config.mjs",
     "build": "node esbuild.config.mjs production",
-    "test": "esbuild test/sorter.test.ts test/kanban-converter.test.ts --bundle --platform=node --format=esm --outdir=.test-build --out-extension:.js=.mjs && node --test .test-build/sorter.test.mjs .test-build/kanban-converter.test.mjs",
+    "test": "esbuild test/sorter.test.ts test/kanban-converter.test.ts test/notion-converter.test.ts --bundle --platform=node --format=esm --outdir=.test-build --out-extension:.js=.mjs && node --test .test-build/sorter.test.mjs .test-build/kanban-converter.test.mjs .test-build/notion-converter.test.mjs",
     "typecheck": "tsc --noEmit",
     "eval": "esbuild eval/run.ts --bundle --platform=node --format=esm --outfile=.test-build/eval.mjs && node .test-build/eval.mjs",
-    "convert-kanban": "esbuild scripts/convert-kanban.ts --bundle --platform=node --format=esm --outfile=.test-build/convert-kanban.mjs && node .test-build/convert-kanban.mjs"
+    "convert-kanban": "esbuild scripts/convert-kanban.ts --bundle --platform=node --format=esm --outfile=.test-build/convert-kanban.mjs && node .test-build/convert-kanban.mjs",
+    "convert-notion": "esbuild scripts/convert-notion.ts --bundle --platform=node --format=esm --outfile=.test-build/convert-notion.mjs && node .test-build/convert-notion.mjs"
   },
   "keywords": [
     "obsidian",

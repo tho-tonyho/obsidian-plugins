@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import * as path from "node:path";
 import { BOARD_FILE_EXTENSION, parseBoardConfig } from "../src/types";
 import {
@@ -8,8 +8,10 @@ import {
   writeBoardConversion,
 } from "./kanban-converter";
 
+const DEFAULT_INPUT_DIR = "old kanban";
+
 const USAGE =
-  "Usage: npm run convert-kanban -- <input.md> [--out <dir>] [--vault-folder <path>] [--status-property <key>] [--dry-run] [--overwrite]";
+  "Usage: npm run convert-kanban -- [input.md|input-dir] [--out <dir>] [--vault-folder <path>] [--status-property <key>] [--dry-run] [--overwrite]";
 
 interface CliArgs {
   inputPath: string;
@@ -44,7 +46,11 @@ function parseArgs(argv: string[]): CliArgs {
       overwrite = true;
       continue;
     }
-    if (arg === "--out" || arg === "--vault-folder" || arg === "--status-property") {
+    if (
+      arg === "--out" ||
+      arg === "--vault-folder" ||
+      arg === "--status-property"
+    ) {
       const value = argv[i + 1];
       if (value === undefined) {
         throw new Error(`Missing value for ${arg}`);
@@ -66,7 +72,7 @@ function parseArgs(argv: string[]): CliArgs {
   }
 
   return {
-    inputPath,
+    inputPath: inputPath || DEFAULT_INPUT_DIR,
     outDir,
     vaultFolder,
     statusProperty,
@@ -76,40 +82,13 @@ function parseArgs(argv: string[]): CliArgs {
   };
 }
 
-function main(): void {
-  let args: CliArgs;
-  try {
-    args = parseArgs(process.argv.slice(2));
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    console.error(`Error: ${message}\n${USAGE}`);
-    process.exit(1);
-  }
-
-  if (args.help) {
-    console.log(USAGE);
-    return;
-  }
-
-  if (!args.inputPath) {
-    console.error(`Error: missing <input.md>\n${USAGE}`);
-    process.exit(1);
-  }
-
-  const resolvedInput = path.resolve(args.inputPath);
-  let markdown: string;
-  try {
-    markdown = readFileSync(resolvedInput, "utf8");
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    console.error(`Error reading "${args.inputPath}": ${message}\n${USAGE}`);
-    process.exit(1);
-  }
-
-  const outDir = args.outDir
-    ? path.resolve(args.outDir)
-    : path.dirname(resolvedInput);
-  const fallbackName = path.basename(resolvedInput, path.extname(resolvedInput));
+function convertSingleBoard(
+  filePath: string,
+  outDir: string,
+  args: CliArgs
+): void {
+  const markdown = readFileSync(filePath, "utf8");
+  const fallbackName = path.basename(filePath, path.extname(filePath));
   const board = parseLegacyKanban(markdown, fallbackName);
 
   const boardFileName = `${sanitizeName(board.name, "Board")}.${BOARD_FILE_EXTENSION}`;
@@ -131,19 +110,80 @@ function main(): void {
 
   const prefix = args.dryRun ? "[dry-run] " : "";
   console.log(
-    `${prefix}Board "${plan.boardName}": ${plan.boardConfig.columns.length} columns, ${plan.cards.length} cards`
+    `${prefix}Board "${plan.boardName}": ${plan.boardConfig.columns.length} columns, ${plan.cards.length} cards (created: ${result.created.length}, unchanged: ${result.unchanged.length}, overwritten: ${result.overwritten.length}, skipped: ${result.skipped.length}) -> ${result.boardPath}`
   );
-  console.log(
-    `${prefix}created: ${result.created.length}, unchanged: ${result.unchanged.length}, overwritten: ${result.overwritten.length}, skipped: ${result.skipped.length}`
-  );
-  console.log(`${prefix}output: ${result.boardPath}`);
 
   if (result.skipped.length > 0) {
-    console.log(`${prefix}Skipped (modified locally; pass --overwrite to replace):`);
+    console.log(
+      `${prefix}Skipped (modified locally; pass --overwrite to replace):`
+    );
     for (const relPath of result.skipped) {
       console.log(`  - ${relPath}`);
     }
   }
 }
 
-main();
+export function runConvertKanban(argv: string[]): number {
+  let args: CliArgs;
+  try {
+    args = parseArgs(argv);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error(`Error: ${message}\n${USAGE}`);
+    return 1;
+  }
+
+  if (args.help) {
+    console.log(USAGE);
+    return 0;
+  }
+
+  const resolvedInput = path.resolve(args.inputPath);
+  let stats: ReturnType<typeof statSync>;
+  try {
+    stats = statSync(resolvedInput);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error(`Error reading "${args.inputPath}": ${message}\n${USAGE}`);
+    return 1;
+  }
+
+  if (stats.isDirectory()) {
+    const outDir = args.outDir
+      ? path.resolve(args.outDir)
+      : path.join(resolvedInput, "export");
+
+    const mdFiles = readdirSync(resolvedInput, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && entry.name.toLowerCase().endsWith(".md"))
+      .map((entry) => entry.name)
+      .sort((a, b) => a.localeCompare(b));
+
+    if (mdFiles.length === 0) {
+      console.log(`No markdown boards found in "${resolvedInput}"`);
+      return 0;
+    }
+
+    for (const fileName of mdFiles) {
+      convertSingleBoard(path.join(resolvedInput, fileName), outDir, args);
+    }
+    return 0;
+  }
+
+  const outDir = args.outDir
+    ? path.resolve(args.outDir)
+    : path.join(path.dirname(resolvedInput), "export");
+
+  convertSingleBoard(resolvedInput, outDir, args);
+  return 0;
+}
+
+const isCliEntry =
+  typeof process.argv[1] === "string" &&
+  path.basename(process.argv[1]).startsWith("convert-kanban");
+
+if (isCliEntry) {
+  const exitCode = runConvertKanban(process.argv.slice(2));
+  if (exitCode !== 0) {
+    process.exit(exitCode);
+  }
+}

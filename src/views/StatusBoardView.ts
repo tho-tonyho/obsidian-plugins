@@ -187,6 +187,39 @@ export class StatusBoardView extends TextFileView {
       onActiveFileChange: (filePath) => this.updatePeekedCardHighlight(filePath),
       onLeafOpened: this.onPeekLeafOpened,
     });
+    this.registerDomEvent(
+      window,
+      "keydown",
+      (e: KeyboardEvent) => {
+        if (
+          e.key.toLowerCase() !== "f" ||
+          (!e.ctrlKey && !e.metaKey) ||
+          e.altKey ||
+          e.shiftKey
+        ) {
+          return;
+        }
+        if (this.app.workspace.getActiveViewOfType(StatusBoardView) !== this) {
+          return;
+        }
+        if (document.querySelector(".modal-container")) {
+          return;
+        }
+        const activeEl = document.activeElement;
+        if (
+          activeEl instanceof HTMLElement &&
+          activeEl.closest(".board-peek-leaf-host")
+        ) {
+          return;
+        }
+        if (!this.searchInput) return;
+        e.preventDefault();
+        e.stopPropagation();
+        this.searchInput.inputEl.focus();
+        this.searchInput.inputEl.select();
+      },
+      true
+    );
     this.refresh();
   }
 
@@ -264,6 +297,17 @@ export class StatusBoardView extends TextFileView {
     searchInput.onChange((val) => {
       this.searchQuery = val;
       this.refresh();
+    });
+    searchInput.inputEl.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        if (this.searchQuery) {
+          this.searchQuery = "";
+          searchInput.setValue("");
+          this.refresh();
+        } else {
+          searchInput.inputEl.blur();
+        }
+      }
     });
     this.searchInput = searchInput;
 

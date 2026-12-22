@@ -332,7 +332,13 @@ export class StatusBoardView extends TextFileView {
       cls: "board-toolbar-btn",
       title: "Sort cards in all columns alphabetically",
     });
-    setIcon(sortAlphaBtn, "arrow-down-a-z");
+    setIcon(sortAlphaBtn, "arrow-down-az");
+    if (sortAlphaBtn.childElementCount === 0) {
+      setIcon(sortAlphaBtn, "sort-asc");
+    }
+    if (sortAlphaBtn.childElementCount === 0) {
+      sortAlphaBtn.setText("A-Z");
+    }
     sortAlphaBtn.addEventListener("click", () =>
       this.sortAllColumnsAlphabetically()
     );

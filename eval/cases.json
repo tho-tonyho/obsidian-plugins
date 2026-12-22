@@ -1,0 +1,26 @@
+{
+  "destinations": [
+    { "id": "work-references", "name": "Work/References", "description": "work file paths, server locations, work terminology and acronyms" },
+    { "id": "work-quotes", "name": "Work/Quotes & Stories", "description": "things coworkers said or did, office war stories, sayings, perks from work. Coworkers include Derek, Scott, Tom. I work in media post-production (QC, subs and captions, HBO Max deliveries)." },
+    { "id": "people-brian", "name": "People/Brian", "description": "conversations with my friend Brian, including what he's watching and his home theater setup" },
+    { "id": "media-watchlist", "name": "Media/Watchlist", "description": "TV shows, movies, home theater gear" },
+    { "id": "wishlist", "name": "Wishlist", "description": "things to buy, product links" },
+    { "id": "food", "name": "Food", "description": "food and drink ideas, recipes" },
+    { "id": "board-todo", "name": "Board: Todo", "description": "a personal task or errand I need to do" },
+    { "id": "projects-trading", "name": "Projects/Trading", "description": "trading, charts, indicators, backtesting ideas" }
+  ],
+  "accepted": [
+    ["work-references"],
+    ["work-quotes"],
+    ["work-quotes", "work-references"],
+    ["work-quotes"],
+    ["work-quotes"],
+    ["work-quotes", "inbox"],
+    ["work-quotes", "inbox"],
+    ["people-brian", "media-watchlist"],
+    ["wishlist"],
+    ["food"],
+    ["board-todo"],
+    ["projects-trading"]
+  ]
+}

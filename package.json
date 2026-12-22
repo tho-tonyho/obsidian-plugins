@@ -5,7 +5,10 @@
   "main": "main.js",
   "scripts": {
     "dev": "node esbuild.config.mjs",
-    "build": "node esbuild.config.mjs production"
+    "build": "node esbuild.config.mjs production",
+    "test": "esbuild test/sorter.test.ts --bundle --platform=node --format=esm --outfile=.test-build/sorter.test.mjs && node --test .test-build/sorter.test.mjs",
+    "typecheck": "tsc --noEmit",
+    "eval": "esbuild eval/run.ts --bundle --platform=node --format=esm --outfile=.test-build/eval.mjs && node .test-build/eval.mjs"
   },
   "keywords": [
     "obsidian",

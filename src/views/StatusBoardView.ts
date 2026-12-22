@@ -28,6 +28,7 @@ export class StatusBoardView extends TextFileView {
   private noteService: NoteService;
   private getSettings: () => StatusBoardSettings;
   private onCreateBoardRequested: (parentFolderPath: string) => void;
+  private onPeekLeafOpened?: (leaf: WorkspaceLeaf) => void;
   private dragDropManager: DragDropManager;
   private cardRenderer: CardRenderer;
   private peekPanel: CardPeekPanel | null = null;
@@ -47,12 +48,14 @@ export class StatusBoardView extends TextFileView {
     leaf: WorkspaceLeaf,
     noteService: NoteService,
     getSettings: () => StatusBoardSettings,
-    onCreateBoardRequested: (parentFolderPath: string) => void
+    onCreateBoardRequested: (parentFolderPath: string) => void,
+    onPeekLeafOpened?: (leaf: WorkspaceLeaf) => void
   ) {
     super(leaf);
     this.noteService = noteService;
     this.getSettings = getSettings;
     this.onCreateBoardRequested = onCreateBoardRequested;
+    this.onPeekLeafOpened = onPeekLeafOpened;
     this.boardConfig = {
       id: "",
       columns: cloneColumns(getSettings().columns),
@@ -75,11 +78,8 @@ export class StatusBoardView extends TextFileView {
       this.getSettings,
       getBoardContext,
       () => this.refresh(),
-      (card, cardsInColumn) => {
-        void this.peekPanel?.open(
-          card.file,
-          cardsInColumn.map((c) => c.file)
-        );
+      (card) => {
+        void this.peekPanel?.open(card.file);
       },
       () => this.peekPanel?.getActiveFilePath() ?? null
     );
@@ -129,7 +129,7 @@ export class StatusBoardView extends TextFileView {
       if (this.searchInput) {
         this.searchInput.setValue("");
       }
-      void this.peekPanel?.close();
+      this.peekPanel?.close();
     }
     this.boardConfig = parseBoardConfig(data, this.getSettings().columns);
 
@@ -166,7 +166,7 @@ export class StatusBoardView extends TextFileView {
     if (this.searchInput) {
       this.searchInput.setValue("");
     }
-    void this.peekPanel?.close();
+    this.peekPanel?.close();
     if (this.columnsContainerEl) {
       this.columnsContainerEl.empty();
     }
@@ -184,11 +184,8 @@ export class StatusBoardView extends TextFileView {
     this.peekPanel = new CardPeekPanel({
       app: this.app,
       containerEl: boardRoot,
-      noteService: this.noteService,
-      getBoardContext: () => this.getBoardContext(),
       onActiveFileChange: (filePath) => this.updatePeekedCardHighlight(filePath),
-      onBoardChange: () => this.refresh(),
-      getStatusProperty: () => this.getSettings().statusProperty,
+      onLeafOpened: this.onPeekLeafOpened,
     });
     this.refresh();
   }
@@ -242,7 +239,7 @@ export class StatusBoardView extends TextFileView {
     });
 
     this.renderAddColumnCard(columnsContainer, ctx.boardFolderPath);
-    this.peekPanel?.refreshIfOpen(cards);
+    this.peekPanel?.refreshIfOpen();
   }
 
   private updatePeekedCardHighlight(activePath: string | null): void {

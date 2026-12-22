@@ -53,7 +53,10 @@ export default class StatusBoardPlugin extends Plugin {
           leaf,
           this.noteService,
           () => this.settings,
-          (parentFolder) => this.openCreateBoardModal(parentFolder)
+          (parentFolder) => this.openCreateBoardModal(parentFolder),
+          (peekLeaf) => {
+            void this.noteEmojiManager.refreshLeaf(peekLeaf);
+          }
         )
     );
 

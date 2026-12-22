@@ -283,12 +283,52 @@ export class StatusBoardView extends TextFileView {
       this.onCreateBoardRequested("");
     });
 
+    const sortAlphaBtn = rightGroup.createEl("button", {
+      cls: "board-toolbar-btn",
+      title: "Sort cards in all columns alphabetically",
+    });
+    setIcon(sortAlphaBtn, "arrow-down-a-z");
+    sortAlphaBtn.addEventListener("click", () =>
+      this.sortAllColumnsAlphabetically()
+    );
+
     const refreshBtn = rightGroup.createEl("button", {
       cls: "board-toolbar-btn",
       title: "Refresh Board",
     });
     setIcon(refreshBtn, "refresh-cw");
     refreshBtn.addEventListener("click", () => this.refresh());
+  }
+
+  private sortAllColumnsAlphabetically(): void {
+    const ctx = this.getBoardContext();
+    if (!ctx) return;
+
+    const allCards = this.noteService.getCardsForBoard(
+      ctx.boardFolderPath,
+      ctx.columns,
+      ctx.cardOrder
+    );
+
+    const nextCardOrder: Record<string, string[]> = {};
+    for (const column of ctx.columns) {
+      const colCards = allCards
+        .filter((card) => card.status === column.title)
+        .sort((a, b) =>
+          a.title.localeCompare(b.title, undefined, {
+            numeric: true,
+            sensitivity: "base",
+          })
+        );
+      if (colCards.length > 0) {
+        nextCardOrder[column.id] = colCards.map((card) => card.file.name);
+      }
+    }
+
+    this.boardConfig.cardOrder = nextCardOrder;
+    this.requestSave();
+    this.refresh();
+    new Notice("Sorted all columns alphabetically");
   }
 
   private updateColumnCardOrder(

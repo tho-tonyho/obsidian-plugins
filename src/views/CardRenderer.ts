@@ -10,6 +10,12 @@ export class CardRenderer {
   private getSettings: () => StatusBoardSettings;
   private getBoardContext: () => BoardContext | null;
   private onBoardChange: () => void;
+  private onCardClick?: (
+    card: CardData,
+    cardsInColumn: CardData[],
+    e: MouseEvent
+  ) => void;
+  private getActiveCardPath?: () => string | null;
 
   constructor(
     app: App,
@@ -17,7 +23,13 @@ export class CardRenderer {
     dragDropManager: DragDropManager,
     getSettings: () => StatusBoardSettings,
     getBoardContext: () => BoardContext | null,
-    onBoardChange: () => void
+    onBoardChange: () => void,
+    onCardClick?: (
+      card: CardData,
+      cardsInColumn: CardData[],
+      e: MouseEvent
+    ) => void,
+    getActiveCardPath?: () => string | null
   ) {
     this.app = app;
     this.noteService = noteService;
@@ -25,6 +37,8 @@ export class CardRenderer {
     this.getSettings = getSettings;
     this.getBoardContext = getBoardContext;
     this.onBoardChange = onBoardChange;
+    this.onCardClick = onCardClick;
+    this.getActiveCardPath = getActiveCardPath;
   }
 
   public renderCard(
@@ -36,6 +50,9 @@ export class CardRenderer {
     const cardEl = document.createElement("div");
     cardEl.className = "board-card";
     cardEl.dataset.filePath = card.path;
+    if (this.getActiveCardPath?.() === card.path) {
+      cardEl.classList.add("is-peeked");
+    }
 
     const headerRow = cardEl.createDiv({ cls: "board-card-header" });
 
@@ -68,8 +85,16 @@ export class CardRenderer {
 
     cardEl.addEventListener("click", (e) => {
       if (cardEl.classList.contains("is-dragging")) return;
-      const isMod = Keymap.isModEvent(e);
-      const leaf = this.app.workspace.getLeaf(isMod);
+      if (Keymap.isModEvent(e)) {
+        const leaf = this.app.workspace.getLeaf("tab");
+        leaf.openFile(card.file);
+        return;
+      }
+      if (this.onCardClick) {
+        this.onCardClick(card, cardsInColumn, e);
+        return;
+      }
+      const leaf = this.app.workspace.getLeaf(false);
       leaf.openFile(card.file);
     });
 

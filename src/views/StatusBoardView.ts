@@ -20,6 +20,7 @@ import {
 import { NoteService } from "../services/NoteService";
 import { DragDropManager } from "./DragDropManager";
 import { CardRenderer } from "./CardRenderer";
+import { CardPeekPanel } from "./CardPeekPanel";
 
 export const VIEW_TYPE_STATUS_BOARD = "status-board-view";
 
@@ -29,6 +30,7 @@ export class StatusBoardView extends TextFileView {
   private onCreateBoardRequested: (parentFolderPath: string) => void;
   private dragDropManager: DragDropManager;
   private cardRenderer: CardRenderer;
+  private peekPanel: CardPeekPanel | null = null;
 
   private boardConfig: BoardConfig;
   private searchQuery = "";
@@ -72,7 +74,14 @@ export class StatusBoardView extends TextFileView {
       this.dragDropManager,
       this.getSettings,
       getBoardContext,
-      () => this.refresh()
+      () => this.refresh(),
+      (card, cardsInColumn) => {
+        void this.peekPanel?.open(
+          card.file,
+          cardsInColumn.map((c) => c.file)
+        );
+      },
+      () => this.peekPanel?.getActiveFilePath() ?? null
     );
   }
 
@@ -120,6 +129,7 @@ export class StatusBoardView extends TextFileView {
       if (this.searchInput) {
         this.searchInput.setValue("");
       }
+      void this.peekPanel?.close();
     }
     this.boardConfig = parseBoardConfig(data, this.getSettings().columns);
 
@@ -156,24 +166,38 @@ export class StatusBoardView extends TextFileView {
     if (this.searchInput) {
       this.searchInput.setValue("");
     }
+    void this.peekPanel?.close();
     if (this.columnsContainerEl) {
       this.columnsContainerEl.empty();
     }
   }
 
   public async onOpen(): Promise<void> {
+    this.peekPanel?.destroy();
+    this.peekPanel = null;
     this.contentEl.empty();
     this.contentEl.addClass("status-board-view-container");
 
     const boardRoot = this.contentEl.createDiv({ cls: "status-board-root" });
     this.renderToolbar(boardRoot);
     this.columnsContainerEl = boardRoot.createDiv({ cls: "board-columns" });
+    this.peekPanel = new CardPeekPanel({
+      app: this.app,
+      containerEl: boardRoot,
+      noteService: this.noteService,
+      getBoardContext: () => this.getBoardContext(),
+      onActiveFileChange: (filePath) => this.updatePeekedCardHighlight(filePath),
+      onBoardChange: () => this.refresh(),
+      getStatusProperty: () => this.getSettings().statusProperty,
+    });
     this.refresh();
   }
 
   public async onClose(): Promise<void> {
     this.closeColumnMenu();
     this.dragDropManager.cleanupDragVisuals();
+    this.peekPanel?.destroy();
+    this.peekPanel = null;
   }
 
   public refresh(): void {
@@ -218,6 +242,16 @@ export class StatusBoardView extends TextFileView {
     });
 
     this.renderAddColumnCard(columnsContainer, ctx.boardFolderPath);
+    this.peekPanel?.refreshIfOpen(cards);
+  }
+
+  private updatePeekedCardHighlight(activePath: string | null): void {
+    const container = this.columnsContainerEl;
+    if (!container) return;
+    const cardEls = container.querySelectorAll<HTMLElement>(".board-card");
+    for (const el of Array.from(cardEls)) {
+      el.classList.toggle("is-peeked", activePath !== null && el.dataset.filePath === activePath);
+    }
   }
 
   private renderToolbar(parent: HTMLElement): void {

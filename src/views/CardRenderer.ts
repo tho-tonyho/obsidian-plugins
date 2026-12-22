@@ -1,4 +1,4 @@
-import { App, Keymap, Menu } from "obsidian";
+import { App, Keymap, Menu, setIcon } from "obsidian";
 import { BoardContext, CardData, StatusBoardSettings } from "../types";
 import { DragDropManager } from "./DragDropManager";
 import { NoteService } from "../services/NoteService";
@@ -61,6 +61,11 @@ export class CardRenderer {
         cls: "board-card-emoji",
         text: card.emoji,
       });
+    } else if (card.hasContent) {
+      const iconEl = headerRow.createSpan({
+        cls: "board-card-content-icon",
+      });
+      setIcon(iconEl, "file-text");
     }
 
     const titleEl = headerRow.createSpan({

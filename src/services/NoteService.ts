@@ -409,11 +409,15 @@ export class NoteService {
         ? fm.emoji.trim()
         : undefined;
 
+    const hasContent =
+      cache?.sections?.some((section) => section.type !== "yaml") ?? false;
+
     return {
       file,
       path: file.path,
       title: file.basename,
       emoji,
+      hasContent,
       status: columnTitle,
       tags: Array.from(tagSet),
       preview,

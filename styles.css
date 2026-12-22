@@ -458,6 +458,20 @@ body.is-reordering-columns * {
   line-height: 1.4;
 }
 
+.board-card-content-icon {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.board-card-content-icon svg {
+  width: 15px;
+  height: 15px;
+}
+
 .board-card-title {
   font-weight: 500;
   font-size: 13.5px;

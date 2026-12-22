@@ -9,6 +9,8 @@ export interface CardEmojiOption {
 }
 
 export const CARD_EMOJI_OPTIONS: readonly CardEmojiOption[] = [
+  { emoji: "✅", label: "Check mark" },
+  { emoji: "❌", label: "Cross mark" },
   { emoji: "🟪", label: "Purple square" },
   { emoji: "🟥", label: "Red square" },
   { emoji: "🟦", label: "Blue square" },
@@ -73,6 +75,7 @@ export interface CardData {
   path: string;
   title: string;
   emoji?: string;
+  hasContent: boolean;
   status: string;
   tags: string[];
   preview: string;

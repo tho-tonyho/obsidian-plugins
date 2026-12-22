@@ -1,0 +1,147 @@
+import { App, Keymap, Menu } from "obsidian";
+import { BoardContext, CardData, StatusBoardSettings } from "../types";
+import { DragDropManager } from "./DragDropManager";
+import { NoteService } from "../services/NoteService";
+
+export class CardRenderer {
+  private app: App;
+  private noteService: NoteService;
+  private dragDropManager: DragDropManager;
+  private getSettings: () => StatusBoardSettings;
+  private getBoardContext: () => BoardContext | null;
+  private onBoardChange: () => void;
+
+  constructor(
+    app: App,
+    noteService: NoteService,
+    dragDropManager: DragDropManager,
+    getSettings: () => StatusBoardSettings,
+    getBoardContext: () => BoardContext | null,
+    onBoardChange: () => void
+  ) {
+    this.app = app;
+    this.noteService = noteService;
+    this.dragDropManager = dragDropManager;
+    this.getSettings = getSettings;
+    this.getBoardContext = getBoardContext;
+    this.onBoardChange = onBoardChange;
+  }
+
+  public renderCard(
+    card: CardData,
+    cardsInColumn: CardData[],
+    columnIndex: number
+  ): HTMLElement {
+    const settings = this.getSettings();
+    const cardEl = document.createElement("div");
+    cardEl.className = "board-card";
+    cardEl.dataset.filePath = card.path;
+
+    const headerRow = cardEl.createDiv({ cls: "board-card-header" });
+
+    if (card.emoji) {
+      headerRow.createSpan({
+        cls: "board-card-emoji",
+        text: card.emoji,
+      });
+    }
+
+    const titleEl = headerRow.createSpan({
+      cls: "board-card-title",
+      text: card.title,
+    });
+    titleEl.title = card.path;
+
+    if (settings.showTags && card.tags.length > 0) {
+      const tagsEl = cardEl.createDiv({ cls: "board-card-tags" });
+      for (const tag of card.tags) {
+        tagsEl.createSpan({ cls: "board-card-tag", text: `#${tag}` });
+      }
+    }
+
+    if (settings.showPreview && card.preview) {
+      cardEl.createDiv({
+        cls: "board-card-preview",
+        text: card.preview,
+      });
+    }
+
+    cardEl.addEventListener("click", (e) => {
+      if (cardEl.classList.contains("is-dragging")) return;
+      const isMod = Keymap.isModEvent(e);
+      const leaf = this.app.workspace.getLeaf(isMod);
+      leaf.openFile(card.file);
+    });
+
+    cardEl.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      const menu = new Menu();
+
+      menu.addItem((item) => {
+        item
+          .setTitle("Open in new tab")
+          .setIcon("file-text")
+          .onClick(() => {
+            const leaf = this.app.workspace.getLeaf("tab");
+            leaf.openFile(card.file);
+          });
+      });
+
+      menu.addItem((item) => {
+        item
+          .setTitle("Open in right split")
+          .setIcon("split")
+          .onClick(() => {
+            const leaf = this.app.workspace.getLeaf("split");
+            leaf.openFile(card.file);
+          });
+      });
+
+      const ctx = this.getBoardContext();
+      if (ctx) {
+        menu.addSeparator();
+        for (const col of ctx.columns) {
+          if (col.title !== card.status) {
+            menu.addItem((item) => {
+              item
+                .setTitle(`Move to "${col.title}"`)
+                .setIcon("arrow-right")
+                .onClick(async () => {
+                  await this.noteService.moveCardToColumn(
+                    card.file,
+                    ctx.boardFolderPath,
+                    col
+                  );
+                  this.onBoardChange();
+                });
+            });
+          }
+        }
+      }
+
+      menu.addSeparator();
+
+      menu.addItem((item) => {
+        item
+          .setTitle("Delete note")
+          .setIcon("trash")
+          .setWarning(true)
+          .onClick(async () => {
+            await this.app.vault.trash(card.file, true);
+            this.onBoardChange();
+          });
+      });
+
+      menu.showAtMouseEvent(e);
+    });
+
+    this.dragDropManager.attachCardDragHandlers(
+      cardEl,
+      card,
+      cardsInColumn,
+      columnIndex
+    );
+
+    return cardEl;
+  }
+}

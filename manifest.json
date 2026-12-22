@@ -1,0 +1,9 @@
+{
+  "id": "status-board",
+  "name": "Status Board (Kanban)",
+  "version": "1.0.0",
+  "minAppVersion": "0.15.0",
+  "description": "Drag and drop note cards between columns to update status and reorder cards.",
+  "author": "Tony Ho",
+  "isDesktopOnly": false
+}

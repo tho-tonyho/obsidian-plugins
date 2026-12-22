@@ -1,0 +1,28 @@
+{
+  "name": "obsidian-status-board",
+  "version": "1.0.0",
+  "description": "Drag and drop note cards between columns to update status and reorder cards.",
+  "main": "main.js",
+  "scripts": {
+    "dev": "node esbuild.config.mjs",
+    "build": "node esbuild.config.mjs production"
+  },
+  "keywords": [
+    "obsidian",
+    "obsidian-plugin",
+    "kanban",
+    "status",
+    "cards",
+    "drag-and-drop"
+  ],
+  "author": "Tony Ho",
+  "license": "MIT",
+  "devDependencies": {
+    "@types/node": "^20.14.9",
+    "builtin-modules": "^4.0.0",
+    "esbuild": "^0.23.0",
+    "obsidian": "latest",
+    "tslib": "^2.6.3",
+    "typescript": "^5.5.2"
+  }
+}

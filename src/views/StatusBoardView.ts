@@ -1,0 +1,635 @@
+import {
+  Notice,
+  TFolder,
+  TextComponent,
+  TextFileView,
+  WorkspaceLeaf,
+  setIcon,
+} from "obsidian";
+import {
+  BoardConfig,
+  BoardContext,
+  CardData,
+  StatusBoardSettings,
+  StatusColumn,
+  cloneColumns,
+  generateBoardId,
+  parseBoardConfig,
+  serializeBoardConfig,
+} from "../types";
+import { NoteService } from "../services/NoteService";
+import { DragDropManager } from "./DragDropManager";
+import { CardRenderer } from "./CardRenderer";
+
+export const VIEW_TYPE_STATUS_BOARD = "status-board-view";
+
+export class StatusBoardView extends TextFileView {
+  private noteService: NoteService;
+  private getSettings: () => StatusBoardSettings;
+  private onCreateBoardRequested: (parentFolderPath: string) => void;
+  private dragDropManager: DragDropManager;
+  private cardRenderer: CardRenderer;
+
+  private boardConfig: BoardConfig;
+  private searchQuery = "";
+  private searchInput: TextComponent | null = null;
+  private countBadgeEl: HTMLElement | null = null;
+  private columnsContainerEl: HTMLElement | null = null;
+  private activeColumnMenu: {
+    menuEl: HTMLElement;
+    triggerBtn: HTMLElement;
+    cleanup: () => void;
+  } | null = null;
+
+  constructor(
+    leaf: WorkspaceLeaf,
+    noteService: NoteService,
+    getSettings: () => StatusBoardSettings,
+    onCreateBoardRequested: (parentFolderPath: string) => void
+  ) {
+    super(leaf);
+    this.noteService = noteService;
+    this.getSettings = getSettings;
+    this.onCreateBoardRequested = onCreateBoardRequested;
+    this.boardConfig = {
+      id: "",
+      columns: cloneColumns(getSettings().columns),
+      cardOrder: {},
+    };
+
+    const getBoardContext = () => this.getBoardContext();
+    this.dragDropManager = new DragDropManager(
+      this.noteService,
+      getBoardContext,
+      () => this.refresh(),
+      (sourceIndex, targetIndex) => this.reorderColumns(sourceIndex, targetIndex),
+      (columnId, orderedFileNames) =>
+        this.updateColumnCardOrder(columnId, orderedFileNames)
+    );
+    this.cardRenderer = new CardRenderer(
+      this.app,
+      this.noteService,
+      this.dragDropManager,
+      this.getSettings,
+      getBoardContext,
+      () => this.refresh()
+    );
+  }
+
+  public getViewType(): string {
+    return VIEW_TYPE_STATUS_BOARD;
+  }
+
+  public getDisplayText(): string {
+    return this.file?.basename ?? "Status Board";
+  }
+
+  public getIcon(): string {
+    return "layout-dashboard";
+  }
+
+  public getBoardContext(): BoardContext | null {
+    if (!this.file) return null;
+    const boardFolderPath = this.noteService.resolveBoardFolderPath(
+      this.file,
+      this.boardConfig
+    );
+    return {
+      boardFolderPath,
+      columns: this.boardConfig.columns,
+      cardOrder: this.boardConfig.cardOrder ?? {},
+    };
+  }
+
+  public getBoardId(): string {
+    return this.boardConfig.id;
+  }
+
+  public updateLinkedFolder(newFolderPath: string): void {
+    this.boardConfig.folder = newFolderPath;
+    this.refresh();
+  }
+
+  public getViewData(): string {
+    return serializeBoardConfig(this.boardConfig);
+  }
+
+  public setViewData(data: string, clear: boolean): void {
+    if (clear) {
+      this.searchQuery = "";
+      if (this.searchInput) {
+        this.searchInput.setValue("");
+      }
+    }
+    this.boardConfig = parseBoardConfig(data, this.getSettings().columns);
+
+    if (this.file) {
+      let needsSave = false;
+      if (!this.boardConfig.id) {
+        this.boardConfig.id = generateBoardId();
+        needsSave = true;
+      }
+      const resolvedFolder = this.noteService.resolveBoardFolderPath(
+        this.file,
+        this.boardConfig
+      );
+      if (resolvedFolder && this.boardConfig.folder !== resolvedFolder) {
+        this.boardConfig.folder = resolvedFolder;
+        needsSave = true;
+      }
+      if (resolvedFolder) {
+        void this.noteService.registerBoardFolder(
+          this.boardConfig.id,
+          resolvedFolder
+        );
+      }
+      if (needsSave) {
+        this.requestSave();
+      }
+    }
+
+    this.refresh();
+  }
+
+  public clear(): void {
+    this.searchQuery = "";
+    if (this.searchInput) {
+      this.searchInput.setValue("");
+    }
+    if (this.columnsContainerEl) {
+      this.columnsContainerEl.empty();
+    }
+  }
+
+  public async onOpen(): Promise<void> {
+    this.contentEl.empty();
+    this.contentEl.addClass("status-board-view-container");
+
+    const boardRoot = this.contentEl.createDiv({ cls: "status-board-root" });
+    this.renderToolbar(boardRoot);
+    this.columnsContainerEl = boardRoot.createDiv({ cls: "board-columns" });
+    this.refresh();
+  }
+
+  public async onClose(): Promise<void> {
+    this.closeColumnMenu();
+    this.dragDropManager.cleanupDragVisuals();
+  }
+
+  public refresh(): void {
+    this.closeColumnMenu();
+    const columnsContainer = this.columnsContainerEl;
+    if (!columnsContainer) return;
+    columnsContainer.empty();
+
+    const ctx = this.getBoardContext();
+    if (!ctx) return;
+
+    const cards = this.noteService.getCardsForBoard(
+      ctx.boardFolderPath,
+      ctx.columns,
+      ctx.cardOrder
+    );
+
+    const filteredCards = this.searchQuery
+      ? cards.filter((c) => {
+          const q = this.searchQuery.toLowerCase();
+          return (
+            c.title.toLowerCase().includes(q) ||
+            c.tags.some((t) => t.toLowerCase().includes(q)) ||
+            c.preview.toLowerCase().includes(q)
+          );
+        })
+      : cards;
+
+    if (this.countBadgeEl) {
+      this.countBadgeEl.setText(`${filteredCards.length} / ${cards.length} cards`);
+    }
+
+    ctx.columns.forEach((column, columnIndex) => {
+      const columnCards = filteredCards.filter((c) => c.status === column.title);
+      this.renderColumn(
+        columnsContainer,
+        ctx.boardFolderPath,
+        column,
+        columnIndex,
+        columnCards
+      );
+    });
+
+    this.renderAddColumnCard(columnsContainer, ctx.boardFolderPath);
+  }
+
+  private renderToolbar(parent: HTMLElement): void {
+    const toolbar = parent.createDiv({ cls: "board-toolbar" });
+
+    const searchWrapper = toolbar.createDiv({ cls: "board-search-wrapper" });
+    const searchIcon = searchWrapper.createSpan({ cls: "board-search-icon" });
+    setIcon(searchIcon, "search");
+
+    const searchInput = new TextComponent(searchWrapper);
+    searchInput.setPlaceholder("Search cards by title or tag...");
+    searchInput.setValue(this.searchQuery);
+    searchInput.onChange((val) => {
+      this.searchQuery = val;
+      this.refresh();
+    });
+    this.searchInput = searchInput;
+
+    const rightGroup = toolbar.createDiv({ cls: "board-toolbar-right" });
+
+    this.countBadgeEl = rightGroup.createSpan({
+      cls: "board-count-badge",
+      text: "0 / 0 cards",
+    });
+
+    const newBoardBtn = rightGroup.createEl("button", {
+      cls: "board-toolbar-btn",
+      title: "Create New Board",
+      text: "+ New Board",
+    });
+    newBoardBtn.addEventListener("click", () => {
+      this.onCreateBoardRequested("");
+    });
+
+    const refreshBtn = rightGroup.createEl("button", {
+      cls: "board-toolbar-btn",
+      title: "Refresh Board",
+    });
+    setIcon(refreshBtn, "refresh-cw");
+    refreshBtn.addEventListener("click", () => this.refresh());
+  }
+
+  private updateColumnCardOrder(
+    columnId: string,
+    orderedFileNames: string[]
+  ): void {
+    if (!this.boardConfig.cardOrder) {
+      this.boardConfig.cardOrder = {};
+    }
+    this.boardConfig.cardOrder[columnId] = orderedFileNames;
+    this.requestSave();
+  }
+
+  private reorderColumns(sourceIndex: number, targetIndex: number): void {
+    const columns = this.boardConfig.columns;
+    if (
+      sourceIndex < 0 ||
+      sourceIndex >= columns.length ||
+      targetIndex < 0 ||
+      targetIndex >= columns.length ||
+      sourceIndex === targetIndex
+    ) {
+      return;
+    }
+
+    const [moved] = columns.splice(sourceIndex, 1);
+    columns.splice(targetIndex, 0, moved);
+    this.requestSave();
+    this.refresh();
+  }
+
+  private toggleColumnCollapsed(columnIndex: number): void {
+    const column = this.boardConfig.columns[columnIndex];
+    if (!column) return;
+    column.collapsed = !column.collapsed;
+    this.requestSave();
+    this.refresh();
+  }
+
+  private renderColumn(
+    parent: HTMLElement,
+    boardFolderPath: string,
+    column: StatusColumn,
+    columnIndex: number,
+    cardsInColumn: CardData[]
+  ): void {
+    if (column.collapsed) {
+      this.renderCollapsedColumn(parent, column, columnIndex, cardsInColumn);
+      return;
+    }
+
+    const columnEl = parent.createDiv({ cls: "board-column" });
+
+    const headerEl = columnEl.createDiv({ cls: "board-column-header" });
+    const headerLeft = headerEl.createDiv({ cls: "board-column-header-left" });
+
+    const collapseBtn = headerLeft.createEl("button", {
+      cls: "board-column-btn board-column-collapse-btn",
+      title: `Collapse "${column.title}"`,
+    });
+    setIcon(collapseBtn, "chevrons-left");
+    collapseBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.toggleColumnCollapsed(columnIndex);
+    });
+
+    const dot = headerLeft.createSpan({ cls: "board-column-dot" });
+    if (column.color) {
+      dot.style.backgroundColor = column.color;
+    }
+
+    headerLeft.createSpan({
+      cls: "board-column-title",
+      text: column.title,
+    });
+
+    headerLeft.createSpan({
+      cls: "board-column-count",
+      text: String(cardsInColumn.length),
+    });
+
+    const headerActions = headerEl.createDiv({ cls: "board-column-actions" });
+
+    const optionsBtn = headerActions.createEl("button", {
+      cls: "board-column-btn",
+      title: `Options for "${column.title}"`,
+    });
+    setIcon(optionsBtn, "more-horizontal");
+    optionsBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.toggleColumnMenu(optionsBtn, boardFolderPath, column, columnIndex);
+    });
+
+    const addCardBtn = headerActions.createEl("button", {
+      cls: "board-column-btn",
+      title: `Add new note to "${column.title}"`,
+    });
+    setIcon(addCardBtn, "plus");
+
+    const inlineForm = columnEl.createDiv({
+      cls: "board-inline-new-card hidden",
+    });
+    const inlineInput = inlineForm.createEl("input", {
+      type: "text",
+      placeholder: "Note title... (Enter to save, Esc to cancel)",
+      cls: "board-inline-input",
+    });
+
+    addCardBtn.addEventListener("click", () => {
+      inlineForm.classList.remove("hidden");
+      inlineInput.value = "";
+      inlineInput.focus();
+    });
+
+    inlineInput.addEventListener("keydown", async (e) => {
+      if (e.key === "Enter" && inlineInput.value.trim()) {
+        const title = inlineInput.value.trim();
+        inlineForm.classList.add("hidden");
+        await this.noteService.createCard(boardFolderPath, column, title);
+        this.refresh();
+      } else if (e.key === "Escape") {
+        inlineForm.classList.add("hidden");
+      }
+    });
+
+    const cardsContainer = columnEl.createDiv({ cls: "board-column-cards" });
+
+    if (cardsInColumn.length === 0) {
+      cardsContainer.createDiv({
+        cls: "board-column-empty",
+        text: "No cards in this column",
+      });
+    } else {
+      cardsInColumn.forEach((card, idx) => {
+        const cardEl = this.cardRenderer.renderCard(card, cardsInColumn, idx);
+        cardsContainer.appendChild(cardEl);
+      });
+    }
+
+    this.dragDropManager.attachColumnReorderHandlers(
+      columnEl,
+      headerEl,
+      column,
+      columnIndex
+    );
+
+    this.dragDropManager.attachColumnDropHandlers(
+      cardsContainer,
+      column.title,
+      cardsInColumn
+    );
+  }
+
+  private renderCollapsedColumn(
+    parent: HTMLElement,
+    column: StatusColumn,
+    columnIndex: number,
+    cardsInColumn: CardData[]
+  ): void {
+    const columnEl = parent.createDiv({ cls: "board-column is-collapsed" });
+
+    const headerEl = columnEl.createDiv({ cls: "board-column-collapsed-header" });
+    const expandBtn = headerEl.createEl("button", {
+      cls: "board-column-btn board-column-collapse-btn",
+      title: `Expand "${column.title}"`,
+    });
+    setIcon(expandBtn, "chevrons-right");
+    expandBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.toggleColumnCollapsed(columnIndex);
+    });
+
+    const bodyEl = columnEl.createDiv({ cls: "board-column-collapsed-body" });
+    const dot = bodyEl.createSpan({ cls: "board-column-dot" });
+    if (column.color) {
+      dot.style.backgroundColor = column.color;
+    }
+    bodyEl.createSpan({
+      cls: "board-column-collapsed-title",
+      text: column.title,
+    });
+    bodyEl.createSpan({
+      cls: "board-column-count",
+      text: String(cardsInColumn.length),
+    });
+
+    bodyEl.addEventListener("click", () => {
+      this.toggleColumnCollapsed(columnIndex);
+    });
+
+    this.dragDropManager.attachColumnReorderHandlers(
+      columnEl,
+      headerEl,
+      column,
+      columnIndex
+    );
+
+    this.dragDropManager.attachColumnDropHandlers(
+      columnEl,
+      column.title,
+      cardsInColumn
+    );
+  }
+
+  private toggleColumnMenu(
+    triggerBtn: HTMLElement,
+    boardFolderPath: string,
+    column: StatusColumn,
+    columnIndex: number
+  ): void {
+    if (this.activeColumnMenu?.triggerBtn === triggerBtn) {
+      this.closeColumnMenu();
+      return;
+    }
+
+    this.closeColumnMenu();
+
+    const menuEl = document.createElement("div");
+    menuEl.className = "board-column-menu";
+
+    const deleteItem = menuEl.createEl("button", {
+      cls: "board-column-menu-item",
+    });
+    const iconSpan = deleteItem.createSpan({ cls: "board-column-menu-icon" });
+    setIcon(iconSpan, "trash-2");
+    deleteItem.createSpan({ text: "Delete" });
+
+    deleteItem.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      this.closeColumnMenu();
+      await this.deleteColumn(boardFolderPath, column, columnIndex);
+    });
+
+    document.body.appendChild(menuEl);
+
+    const btnRect = triggerBtn.getBoundingClientRect();
+    const menuRect = menuEl.getBoundingClientRect();
+    const left = Math.min(
+      btnRect.left,
+      window.innerWidth - menuRect.width - 12
+    );
+    const top = Math.min(
+      btnRect.bottom + 6,
+      window.innerHeight - menuRect.height - 12
+    );
+    menuEl.style.left = `${Math.max(8, left)}px`;
+    menuEl.style.top = `${Math.max(8, top)}px`;
+
+    triggerBtn.classList.add("is-active");
+
+    const onPointerDown = (ev: PointerEvent) => {
+      if (
+        ev.target instanceof Node &&
+        (menuEl.contains(ev.target) || triggerBtn.contains(ev.target))
+      ) {
+        return;
+      }
+      this.closeColumnMenu();
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        this.closeColumnMenu();
+      }
+    };
+
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown);
+
+    this.activeColumnMenu = {
+      menuEl,
+      triggerBtn,
+      cleanup: () => {
+        window.removeEventListener("pointerdown", onPointerDown, true);
+        window.removeEventListener("keydown", onKeyDown);
+      },
+    };
+  }
+
+  private closeColumnMenu(): void {
+    if (!this.activeColumnMenu) return;
+    this.activeColumnMenu.cleanup();
+    this.activeColumnMenu.triggerBtn.classList.remove("is-active");
+    this.activeColumnMenu.menuEl.remove();
+    this.activeColumnMenu = null;
+  }
+
+  private async deleteColumn(
+    boardFolderPath: string,
+    column: StatusColumn,
+    columnIndex: number
+  ): Promise<void> {
+    if (
+      columnIndex < 0 ||
+      columnIndex >= this.boardConfig.columns.length ||
+      this.boardConfig.columns[columnIndex].id !== column.id
+    ) {
+      return;
+    }
+
+    this.boardConfig.columns.splice(columnIndex, 1);
+    if (this.boardConfig.cardOrder) {
+      delete this.boardConfig.cardOrder[column.id];
+    }
+
+    const colFolderPath = this.noteService.resolveColumnFolder(
+      boardFolderPath,
+      column
+    );
+    const folder = this.app.vault.getAbstractFileByPath(colFolderPath);
+    if (folder instanceof TFolder && folder.children.length === 0) {
+      await this.app.vault.trash(folder, true);
+      new Notice(`Deleted column "${column.title}"`);
+    } else if (folder instanceof TFolder) {
+      new Notice(
+        `Removed column "${column.title}" from board. Existing notes remain in its folder.`
+      );
+    } else {
+      new Notice(`Deleted column "${column.title}"`);
+    }
+
+    this.requestSave();
+    this.refresh();
+  }
+
+  private renderAddColumnCard(
+    parent: HTMLElement,
+    boardFolderPath: string
+  ): void {
+    const addColWrapper = parent.createDiv({ cls: "board-add-column" });
+
+    const addBtn = addColWrapper.createEl("button", {
+      cls: "board-add-column-btn",
+      text: "+ Add Column",
+    });
+
+    const form = addColWrapper.createDiv({ cls: "board-add-column-form hidden" });
+    const input = form.createEl("input", {
+      type: "text",
+      placeholder: "Column name... (Enter to add)",
+      cls: "board-inline-input",
+    });
+
+    addBtn.addEventListener("click", () => {
+      addBtn.classList.add("hidden");
+      form.classList.remove("hidden");
+      input.value = "";
+      input.focus();
+    });
+
+    const closeForm = () => {
+      form.classList.add("hidden");
+      addBtn.classList.remove("hidden");
+    };
+
+    input.addEventListener("keydown", async (e) => {
+      if (e.key === "Enter" && input.value.trim()) {
+        const title = input.value.trim();
+        const id = title.toLowerCase().replace(/\s+/g, "-");
+        const exists = this.boardConfig.columns.some(
+          (col) => col.title.toLowerCase() === title.toLowerCase()
+        );
+        closeForm();
+        if (exists) return;
+
+        const newColumn: StatusColumn = { id, title, color: "#61afef" };
+        this.boardConfig.columns.push(newColumn);
+        await this.noteService.ensureColumnFolders(boardFolderPath, [newColumn]);
+        this.requestSave();
+        this.refresh();
+      } else if (e.key === "Escape") {
+        closeForm();
+      }
+    });
+  }
+}

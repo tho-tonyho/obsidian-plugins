@@ -1,8 +1,21 @@
-# Obsidian Status Board (Kanban Plugin)
+# Custom Obsidian plugins
 
-A visual Kanban / Status Board plugin for [Obsidian](https://obsidian.md). Organizes notes into columns based on their frontmatter property (e.g. `status: Todo`, `status: In Progress`, `status: Done`), with fluid drag-and-drop card movement and reordering.
+This workspace holds two custom plugins for [Obsidian](https://obsidian.md). Each build copies `main.js`, `styles.css`, and `manifest.json` directly into `/Users/tony.ho/Obsidian/.obsidian/plugins/` unless `OBSIDIAN_PLUGIN_DIR` overrides the target path.
 
-## 🔄 Updating & Reloading in Obsidian
+| Plugin | Source folder | Installed vault path | Purpose |
+| --- | --- | --- | --- |
+| Status Board (`status-board`) | `./` (workspace root) | `/Users/tony.ho/Obsidian/.obsidian/plugins/status-board` | Kanban board backed by YAML frontmatter, plus a local Ollama note sorter |
+| File Hider (`file-hider`) | `./file-hider/` | `/Users/tony.ho/Obsidian/.obsidian/plugins/file-hider` | Hides selected files, folders, and path patterns from the File Explorer |
+
+To load changes in Obsidian after building either plugin, press `Cmd + P` and run **Reload app without saving**.
+
+---
+
+## Status Board (`status-board`)
+
+A visual Kanban board plugin for Obsidian. It organizes notes into columns based on a frontmatter property such as `status: Todo`, `status: In Progress`, or `status: Done`, with drag-and-drop card movement and reordering.
+
+### Updating and reloading in Obsidian
 
 1. **Build & sync to vault**:
    - Run `npm run build` for a one-off build, or `npm run dev` to auto-rebuild on save.
@@ -13,7 +26,7 @@ A visual Kanban / Status Board plugin for [Obsidian](https://obsidian.md). Organ
 
 ---
 
-## ✨ Features
+### Features
 
 - 🔄 **Drag & Drop Status Updating**: Dragging a card to another column updates its YAML frontmatter `status` property automatically in real-time.
 - ↕️ **Intra-Column Card Reordering**: Drag cards up or down within a column to reorder them, with live visual insertion indicator lines.
@@ -26,17 +39,17 @@ A visual Kanban / Status Board plugin for [Obsidian](https://obsidian.md). Organ
 
 ---
 
-## 🚀 How to Use
+### How to use
 
-### 1. Open the Board
+#### 1. Open the board
 - **Ribbon Icon**: Click the layout icon in the left ribbon.
 - **Command Palette**: Press `Ctrl/Cmd + P` and search for `Status Board: Open Status Board`.
 
-### 2. Move & Reorder Cards
+#### 2. Move and reorder cards
 - **Change Status**: Drag a card into any other column. The note's `status` frontmatter property will update atomically.
 - **Reorder**: Drag a card above or below another card in the same column (or another column). A blue insertion line shows where the card will land.
 
-### 3. Embed in Notes
+#### 3. Embed in notes
 Add a `status-board` codeblock into any note:
 ````markdown
 ```status-board
@@ -47,7 +60,7 @@ tag: task
 
 ---
 
-## ⚙️ Configuration
+### Configuration
 
 In Obsidian Settings > **Status Board**:
 - **Status Property Name**: Change the frontmatter field from `status` to `stage`, `state`, etc.
@@ -58,7 +71,7 @@ In Obsidian Settings > **Status Board**:
 
 ---
 
-## 🗂️ Note sorter
+### Note sorter
 
 Sorts a messy note into your own destinations using a local [Ollama](https://ollama.com) model. The original note's text is never edited.
 
@@ -84,7 +97,77 @@ Each filed chunk gets a `*from [[note]] · date*` source line. Chunks you alread
 
 ---
 
-## 🛠️ Development
+### Convert legacy Kanban and Notion exports
+
+Two CLI scripts convert existing boards into Status Board format. For each discovered board, both scripts write a `<Board>.board` configuration file and one Markdown note per card at `<Board>/<Column>/<Card>.md` with YAML frontmatter. Re-running either script skips existing files that have local edits unless you pass `--overwrite`.
+
+#### Convert legacy Obsidian Kanban boards
+
+Reads single-file Markdown boards from the Obsidian Kanban plugin in `old kanban` by default and writes converted boards to `old kanban/export` unless `--out` is set.
+
+```sh
+npm run convert-kanban -- [input] [--out <dir>] [--vault-folder <path>] [--status-property <key>] [--dry-run] [--overwrite]
+```
+
+- `input`: path to a `.md` board file or a directory of `.md` board files. Defaults to `old kanban`.
+- `--out <dir>`: output directory. Defaults to `export` inside the input folder.
+- `--vault-folder <path>`: vault-relative parent path written to the `.board` file's `folder` field when placing the exported board inside a vault subfolder.
+- `--status-property <key>`: frontmatter property name for column status on generated cards. Defaults to `status`.
+- `--dry-run`: prints the conversion summary without writing files.
+- `--overwrite`: overwrites existing card files that differ from the generated output.
+
+#### Convert Notion database exports
+
+Scans an unpacked Notion export folder in `notion notes` by default for CSV database files and their matching card subfolders, strips Notion's 32-character hex IDs, copies card attachments, and rewrites card attachment links. Output goes to `notion notes/export` unless `--out` is set.
+
+```sh
+npm run convert-notion -- [input-dir] [--out <dir>] [--vault-folder <path>] [--group-by <col>] [--status-property <key>] [--dry-run] [--overwrite]
+```
+
+- `input-dir`: directory containing Notion CSV and Markdown export files. Defaults to `notion notes`.
+- `--group-by <col>`: CSV column header used to group cards into board columns. Auto-detected when omitted.
+- `--out <dir>`, `--vault-folder <path>`, `--status-property <key>`, `--dry-run`, `--overwrite`: same options as `convert-kanban`.
+
+---
+
+### Development
 
 - **Build**: `npm run build`
 - **Watch Mode**: `npm run dev`
+
+---
+
+## File Hider (`file-hider`)
+
+Hides matching files and folders in the Obsidian File Explorer while keeping them available in note embeds, backlinks, search results, and the quick switcher. `z_assets` is hidden by default. If you rename a hidden file or folder inside Obsidian, the plugin updates its exact path rule automatically.
+
+### Usage
+
+- To show or hide matched items, click the eye icon in the left ribbon or run **File Hider: Toggle hidden files visibility** from the command palette.
+- To hide or unhide a specific item, right-click the file or folder in the File Explorer and select **Hide in File Explorer** or **Unhide in File Explorer**.
+
+### Pattern rules
+
+Add or remove patterns in **Settings > File Hider** under **Hidden paths & patterns**:
+
+| Pattern format | Example | Matches |
+| --- | --- | --- |
+| Exact path | `z_assets`, `Archive/old.md` | Only that vault-relative path |
+| Name anywhere | `**/z_assets` | Any file or folder with that name at any depth |
+| Extension | `*.png`, `.png` | Any file ending with that extension (case-insensitive) |
+| Substring | `*draft*` | Any path containing that text |
+
+### Settings
+
+In **Settings > File Hider**:
+- **Hide matching files and folders** turns hiding on or off.
+- **Dim hidden items when revealed** lowers hidden item opacity to `0.45` while hiding is turned off.
+- **Show ribbon toggle button** adds or removes the eye icon in the left ribbon.
+
+### Development
+
+Run these commands from `file-hider/`:
+- `npm run build` builds a production bundle and copies `main.js`, `styles.css`, and `manifest.json` to `/Users/tony.ho/Obsidian/.obsidian/plugins/file-hider`.
+- `npm run dev` watches `file-hider/src/` and rebuilds on save.
+- `npm test` runs the rule and settings unit tests in `file-hider/test/rules.test.ts`.
+- `npm run typecheck` runs `tsc --noEmit`.

@@ -1,0 +1,9 @@
+{
+  "id": "file-hider",
+  "name": "File Hider",
+  "version": "1.0.0",
+  "minAppVersion": "1.0.0",
+  "description": "Hide selected files, folders, and patterns from the Obsidian File Explorer with quick toggle and right-click controls.",
+  "author": "Tony Ho",
+  "isDesktopOnly": false
+}

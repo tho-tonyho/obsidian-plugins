@@ -1,0 +1,55 @@
+.file-hider-rule-list {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.file-hider-rule-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: var(--radius-s);
+  background-color: var(--background-secondary);
+}
+
+.file-hider-rule-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.file-hider-rule-pattern {
+  font-family: var(--font-monospace);
+  font-size: var(--font-ui-small);
+  word-break: break-all;
+}
+
+.file-hider-rule-badge {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+  background-color: var(--background-modifier-hover);
+  padding: 1px 6px;
+  border-radius: var(--radius-s);
+  white-space: nowrap;
+}
+
+.file-hider-empty {
+  color: var(--text-muted);
+  font-style: italic;
+  font-size: var(--font-ui-small);
+  margin-top: 8px;
+}
+
+.file-hider-add-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.file-hider-add-row input {
+  flex: 1;
+}

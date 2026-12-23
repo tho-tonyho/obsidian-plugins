@@ -1,0 +1,14 @@
+{
+  "name": "obsidian-file-hider",
+  "version": "1.0.0",
+  "description": "Customizable File Hider plugin for Obsidian.",
+  "main": "main.js",
+  "scripts": {
+    "dev": "node esbuild.config.mjs",
+    "build": "node esbuild.config.mjs production",
+    "typecheck": "../node_modules/.bin/tsc --noEmit",
+    "test": "../node_modules/.bin/esbuild test/rules.test.ts --bundle --platform=node --format=esm --outdir=.test-build --out-extension:.js=.mjs && node --test .test-build/rules.test.mjs"
+  },
+  "author": "Tony Ho",
+  "license": "MIT"
+}

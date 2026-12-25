@@ -5,6 +5,7 @@ import {
   TextComponent,
   TextFileView,
   WorkspaceLeaf,
+  normalizePath,
   setIcon,
 } from "obsidian";
 import {
@@ -19,6 +20,7 @@ import {
   serializeBoardConfig,
 } from "../types";
 import { NoteService } from "../services/NoteService";
+import { pinCardInColumnOrder } from "../services/cardTitle";
 import { DragDropManager } from "./DragDropManager";
 import { CardRenderer } from "./CardRenderer";
 import { CardPeekPanel } from "./CardPeekPanel";
@@ -39,6 +41,8 @@ export class StatusBoardView extends TextFileView {
   private searchInput: TextComponent | null = null;
   private countBadgeEl: HTMLElement | null = null;
   private columnsContainerEl: HTMLElement | null = null;
+  private renderedColumnOrder = new Map<string, string[]>();
+  private renderedCardTitles = new Map<string, string>();
   private activeColumnMenu: {
     menuEl: HTMLElement;
     triggerBtn: HTMLElement;
@@ -80,6 +84,10 @@ export class StatusBoardView extends TextFileView {
       getBoardContext,
       () => this.refresh(),
       (card) => {
+        if (this.peekPanel?.getActiveFilePath() === card.path) {
+          this.peekPanel.close();
+          return;
+        }
         void this.peekPanel?.open(card.file);
       },
       () => this.peekPanel?.getActiveFilePath() ?? null
@@ -120,6 +128,62 @@ export class StatusBoardView extends TextFileView {
     this.refresh();
   }
 
+  public handleCardRenamedInFolder(
+    folderPath: string,
+    oldFileName: string,
+    newFileName: string
+  ): boolean {
+    const ctx = this.getBoardContext();
+    if (!ctx) return false;
+    const normalizedFolder = normalizePath(folderPath);
+
+    for (const column of ctx.columns) {
+      const colFolder = normalizePath(
+        this.noteService.resolveColumnFolder(ctx.boardFolderPath, column)
+      );
+      if (colFolder === normalizedFolder) {
+        if (!this.boardConfig.cardOrder) {
+          this.boardConfig.cardOrder = {};
+        }
+        const currentColumnFileNames =
+          this.renderedColumnOrder.get(column.id) ??
+          this.boardConfig.cardOrder[column.id] ??
+          [];
+        if (
+          pinCardInColumnOrder({
+            cardOrder: this.boardConfig.cardOrder,
+            columnId: column.id,
+            currentColumnFileNames,
+            oldFileName,
+            newFileName,
+          })
+        ) {
+          this.renderedColumnOrder.set(column.id, [
+            ...this.boardConfig.cardOrder[column.id],
+          ]);
+          this.requestSave();
+        }
+        return true;
+      }
+    }
+    return false;
+  }
+
+  public handleCardMetadataChanged(file: TFile): void {
+    const prevTitle = this.renderedCardTitles.get(file.path);
+    if (prevTitle === undefined) return;
+    const nextTitle = this.noteService.getCardTitle(file);
+    if (prevTitle === nextTitle) return;
+
+    this.renderedCardTitles.set(file.path, nextTitle);
+    const folderPath = file.parent
+      ? file.parent.path === "/"
+        ? ""
+        : file.parent.path
+      : "";
+    this.handleCardRenamedInFolder(folderPath, file.name, file.name);
+  }
+
   public getViewData(): string {
     return serializeBoardConfig(this.boardConfig);
   }
@@ -130,6 +194,8 @@ export class StatusBoardView extends TextFileView {
       if (this.searchInput) {
         this.searchInput.setValue("");
       }
+      this.renderedColumnOrder.clear();
+      this.renderedCardTitles.clear();
       this.peekPanel?.close();
     }
     this.boardConfig = parseBoardConfig(data, this.getSettings().columns);
@@ -167,6 +233,8 @@ export class StatusBoardView extends TextFileView {
     if (this.searchInput) {
       this.searchInput.setValue("");
     }
+    this.renderedColumnOrder.clear();
+    this.renderedCardTitles.clear();
     this.peekPanel?.close();
     if (this.columnsContainerEl) {
       this.columnsContainerEl.empty();
@@ -235,6 +303,19 @@ export class StatusBoardView extends TextFileView {
     this.closeColumnMenu();
     const columnsContainer = this.columnsContainerEl;
     if (!columnsContainer) return;
+
+    const prevScrollLeft = columnsContainer.scrollLeft;
+    const prevColumnScrollTops = new Map<string, number>();
+    columnsContainer
+      .querySelectorAll<HTMLElement>(".board-column[data-column-id]")
+      .forEach((colEl) => {
+        const colId = colEl.dataset.columnId;
+        const cardsEl = colEl.querySelector<HTMLElement>(".board-column-cards");
+        if (colId && cardsEl) {
+          prevColumnScrollTops.set(colId, cardsEl.scrollTop);
+        }
+      });
+
     columnsContainer.empty();
 
     const ctx = this.getBoardContext();
@@ -245,6 +326,20 @@ export class StatusBoardView extends TextFileView {
       ctx.columns,
       ctx.cardOrder
     );
+
+    this.renderedColumnOrder.clear();
+    this.renderedCardTitles.clear();
+    for (const card of cards) {
+      this.renderedCardTitles.set(card.path, card.title);
+    }
+    for (const column of ctx.columns) {
+      this.renderedColumnOrder.set(
+        column.id,
+        cards
+          .filter((c) => c.status === column.title)
+          .map((c) => c.file.name)
+      );
+    }
 
     const filteredCards = this.searchQuery
       ? cards.filter((c) => {
@@ -268,11 +363,13 @@ export class StatusBoardView extends TextFileView {
         ctx.boardFolderPath,
         column,
         columnIndex,
-        columnCards
+        columnCards,
+        prevColumnScrollTops.get(column.id)
       );
     });
 
     this.renderAddColumnCard(columnsContainer, ctx.boardFolderPath);
+    columnsContainer.scrollLeft = prevScrollLeft;
     this.peekPanel?.refreshIfOpen();
   }
 
@@ -424,7 +521,8 @@ export class StatusBoardView extends TextFileView {
     boardFolderPath: string,
     column: StatusColumn,
     columnIndex: number,
-    cardsInColumn: CardData[]
+    cardsInColumn: CardData[],
+    savedScrollTop?: number
   ): void {
     if (column.collapsed) {
       this.renderCollapsedColumn(parent, column, columnIndex, cardsInColumn);
@@ -432,6 +530,7 @@ export class StatusBoardView extends TextFileView {
     }
 
     const columnEl = parent.createDiv({ cls: "board-column" });
+    columnEl.dataset.columnId = column.id;
 
     const headerEl = columnEl.createDiv({ cls: "board-column-header" });
     const headerLeft = headerEl.createDiv({ cls: "board-column-header-left" });
@@ -537,6 +636,10 @@ export class StatusBoardView extends TextFileView {
       column.title,
       cardsInColumn
     );
+
+    if (savedScrollTop !== undefined && savedScrollTop > 0) {
+      cardsContainer.scrollTop = savedScrollTop;
+    }
   }
 
   private renderCollapsedColumn(

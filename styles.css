@@ -494,6 +494,19 @@ body.is-reordering-columns * {
   line-height: 1.4;
 }
 
+.board-card-title-input {
+  flex: 1;
+  min-width: 0;
+  font-weight: 500;
+  font-size: 13.5px;
+  line-height: 1.4;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--interactive-accent);
+  background: var(--background-primary);
+  color: var(--text-normal);
+}
+
 .board-card-tags {
   display: flex;
   flex-wrap: wrap;

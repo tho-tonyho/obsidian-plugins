@@ -311,7 +311,7 @@ describe("convert-kanban directory mode", () => {
   });
 });
 
-const HAS_NOTION_NOTES = existsSync("notion notes");
+const HAS_NOTION_NOTES = discoverNotionBoards("notion notes").length > 0;
 
 describe("loadNotionBoard on real notion notes/", { skip: !HAS_NOTION_NOTES }, () => {
   it("converts Cooking with 9 columns, 159 cards, 5 PNG attachments, disambiguated Chili, and rewritten Morimoto image", () => {

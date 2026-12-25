@@ -10,20 +10,41 @@ import {
   parseBoardConfig,
   serializeBoardConfig,
 } from "../types";
+import {
+  SiblingTitleIndex,
+  buildSiblingTitleIndex,
+  escapeYamlDoubleQuoted,
+  needsTitleFrontmatter,
+  pickUniqueFileName,
+  pinCardInColumnOrder,
+  resolveCardDisplayTitle,
+  sanitizeCardFileBase,
+} from "./cardTitle";
+
+export type CardOrderPinHandler = (
+  folderPath: string,
+  oldFileName: string,
+  newFileName: string
+) => boolean;
 
 export class NoteService {
   private app: App;
   private getSettings: () => StatusBoardSettings;
   private persistSettings: () => Promise<void>;
+  private onCardOrderPinRequested?: CardOrderPinHandler;
+  private pendingTitles = new Map<string, string>();
+  private internalRenamePaths = new Set<string>();
 
   constructor(
     app: App,
     getSettings: () => StatusBoardSettings,
-    persistSettings: () => Promise<void>
+    persistSettings: () => Promise<void>,
+    onCardOrderPinRequested?: CardOrderPinHandler
   ) {
     this.app = app;
     this.getSettings = getSettings;
     this.persistSettings = persistSettings;
+    this.onCardOrderPinRequested = onCardOrderPinRequested;
   }
 
   public joinPath(...parts: string[]): string {
@@ -34,8 +55,7 @@ export class NoteService {
   }
 
   public sanitizeName(name: string, fallback: string): string {
-    const cleaned = name.trim().replace(/[\\/:*?"<>|]/g, "-");
-    return cleaned || fallback;
+    return sanitizeCardFileBase(name, fallback);
   }
 
   public async ensureFolder(folderPath: string): Promise<void> {
@@ -342,10 +362,13 @@ export class NoteService {
       const abstract = this.app.vault.getAbstractFileByPath(colFolderPath);
       if (!(abstract instanceof TFolder)) continue;
 
+      const siblings = this.getFolderSiblingIndex(abstract);
       const columnCards: CardData[] = [];
       for (const child of abstract.children) {
         if (!(child instanceof TFile) || child.extension !== "md") continue;
-        columnCards.push(this.buildCardData(child, column.title, settings));
+        columnCards.push(
+          this.buildCardData(child, column.title, settings, siblings)
+        );
       }
 
       const orderedNames = cardOrder[column.id] ?? [];
@@ -369,10 +392,110 @@ export class NoteService {
     return allCards;
   }
 
+  private getFolderSiblingIndex(
+    folder: TFolder | null
+  ): SiblingTitleIndex | undefined {
+    if (!folder) return undefined;
+    const basenames: string[] = [];
+    for (const child of folder.children) {
+      if (child instanceof TFile && child.extension === "md") {
+        basenames.push(child.basename);
+      }
+    }
+    return buildSiblingTitleIndex(basenames);
+  }
+
+  private resolveTitleForFile(
+    file: TFile,
+    fm: Record<string, unknown>,
+    siblings?: SiblingTitleIndex
+  ): string {
+    const pending = this.pendingTitles.get(file.path);
+    if (pending !== undefined) {
+      const expectsFrontmatter = needsTitleFrontmatter({
+        displayTitle: pending,
+        fileBasename: file.basename,
+      });
+      if (
+        (expectsFrontmatter && fm.title === pending) ||
+        (!expectsFrontmatter && fm.title === undefined)
+      ) {
+        this.pendingTitles.delete(file.path);
+      }
+    }
+
+    return resolveCardDisplayTitle({
+      fileBasename: file.basename,
+      frontmatterTitle: fm.title,
+      pendingTitle: pending,
+      siblings,
+    });
+  }
+
+  public getCardTitle(file: TFile): string {
+    const cache = this.app.metadataCache.getFileCache(file);
+    const fm: Record<string, unknown> =
+      cache?.frontmatter && typeof cache.frontmatter === "object"
+        ? (cache.frontmatter as Record<string, unknown>)
+        : {};
+    const siblings = this.getFolderSiblingIndex(file.parent);
+    return this.resolveTitleForFile(file, fm, siblings);
+  }
+
+  private async preserveSiblingTitles(leavingFile: TFile): Promise<void> {
+    const parent = leavingFile.parent;
+    if (!parent) return;
+    const siblings = this.getFolderSiblingIndex(parent);
+
+    for (const child of parent.children) {
+      if (
+        !(child instanceof TFile) ||
+        child.extension !== "md" ||
+        child.path === leavingFile.path
+      ) {
+        continue;
+      }
+      const cache = this.app.metadataCache.getFileCache(child);
+      const fm: Record<string, unknown> =
+        cache?.frontmatter && typeof cache.frontmatter === "object"
+          ? (cache.frontmatter as Record<string, unknown>)
+          : {};
+      if (typeof fm.title === "string" && fm.title.trim().length > 0) {
+        continue;
+      }
+      const resolved = this.resolveTitleForFile(child, fm, siblings);
+      if (resolved !== child.basename) {
+        this.pendingTitles.set(child.path, resolved);
+        await this.app.fileManager.processFrontMatter(
+          child,
+          (frontmatter: Record<string, unknown>) => {
+            frontmatter.title = resolved;
+          }
+        );
+      }
+    }
+  }
+
+  private async renameFileInternal(
+    file: TFile,
+    targetPath: string
+  ): Promise<void> {
+    const normalizedTarget = normalizePath(targetPath);
+    const oldPath = file.path;
+    this.internalRenamePaths.add(normalizedTarget);
+    try {
+      await this.app.fileManager.renameFile(file, normalizedTarget);
+    } finally {
+      this.internalRenamePaths.delete(normalizedTarget);
+    }
+    this.pendingTitles.delete(oldPath);
+  }
+
   private buildCardData(
     file: TFile,
     columnTitle: string,
-    _settings: StatusBoardSettings
+    _settings: StatusBoardSettings,
+    siblings?: SiblingTitleIndex
   ): CardData {
     const cache = this.app.metadataCache.getFileCache(file);
     const fm: Record<string, unknown> =
@@ -415,7 +538,7 @@ export class NoteService {
     return {
       file,
       path: file.path,
-      title: file.basename,
+      title: this.resolveTitleForFile(file, fm, siblings),
       emoji,
       hasContent,
       status: columnTitle,
@@ -435,21 +558,31 @@ export class NoteService {
     const colFolderPath = this.resolveColumnFolder(boardFolderPath, column);
     await this.ensureFolder(colFolderPath);
 
-    const cleanTitle = this.sanitizeName(title, "Untitled Note");
+    const displayTitle =
+      title.replace(/[\r\n]+/g, " ").trim() || "Untitled Note";
+    const cleanTitle = this.sanitizeName(displayTitle, "Untitled Note");
     const filePath = this.getUniqueFilePath(colFolderPath, cleanTitle, "md");
+    const fileName = filePath.includes("/")
+      ? filePath.slice(filePath.lastIndexOf("/") + 1)
+      : filePath;
+    const fileBasename = fileName.replace(/\.md$/i, "");
 
     const frontmatterLines = [
       "---",
-      `${settings.statusProperty}: "${column.title}"`,
-      "---",
-      "",
+      `${settings.statusProperty}: "${escapeYamlDoubleQuoted(column.title)}"`,
     ];
+    if (needsTitleFrontmatter({ displayTitle, fileBasename })) {
+      frontmatterLines.push(`title: "${escapeYamlDoubleQuoted(displayTitle)}"`);
+    }
+    frontmatterLines.push("---", "");
 
+    this.pendingTitles.set(filePath, displayTitle);
     const file = await this.app.vault.create(
       filePath,
       frontmatterLines.join("\n")
     );
-    new Notice(`Created "${file.basename}" in ${column.title}`);
+    this.pendingTitles.set(file.path, displayTitle);
+    new Notice(`Created "${displayTitle}" in ${column.title}`);
     return file;
   }
 
@@ -465,24 +598,184 @@ export class NoteService {
     );
     await this.ensureFolder(targetFolderPath);
 
-    const currentParentPath = file.parent?.path ?? "";
+    const displayTitle = this.getCardTitle(file);
+    const currentParentPath = file.parent
+      ? file.parent.path === "/"
+        ? ""
+        : file.parent.path
+      : "";
     if (normalizePath(currentParentPath) !== normalizePath(targetFolderPath)) {
+      await this.preserveSiblingTitles(file);
+      const cleanBase = this.sanitizeName(displayTitle, file.basename);
       const targetPath = this.getUniqueFilePath(
         targetFolderPath,
-        file.basename,
+        cleanBase,
         file.extension
       );
-      await this.app.fileManager.renameFile(file, targetPath);
+      await this.renameFileInternal(file, targetPath);
     }
 
+    this.pendingTitles.set(file.path, displayTitle);
     await this.app.fileManager.processFrontMatter(
       file,
       (fm: Record<string, unknown>) => {
         fm[settings.statusProperty] = targetColumn.title;
+        if (
+          needsTitleFrontmatter({
+            displayTitle,
+            fileBasename: file.basename,
+          })
+        ) {
+          fm.title = displayTitle;
+        } else {
+          delete fm.title;
+        }
       }
     );
 
     return file;
+  }
+
+  public async renameCard(file: TFile, rawNextTitle: string): Promise<TFile> {
+    const displayTitle = rawNextTitle.replace(/[\r\n]+/g, " ").trim();
+    if (!displayTitle) return file;
+
+    const currentTitle = this.getCardTitle(file);
+    const parentPath = file.parent
+      ? file.parent.path === "/"
+        ? ""
+        : file.parent.path
+      : "";
+    const cleanBase = this.sanitizeName(displayTitle, "Untitled Note");
+    const targetPath = this.getUniqueFilePath(
+      parentPath,
+      cleanBase,
+      file.extension,
+      file.path
+    );
+
+    if (
+      displayTitle === currentTitle &&
+      normalizePath(targetPath) === normalizePath(file.path)
+    ) {
+      return file;
+    }
+
+    const normalizedTarget = normalizePath(targetPath);
+    const targetFileName = normalizedTarget.includes("/")
+      ? normalizedTarget.slice(normalizedTarget.lastIndexOf("/") + 1)
+      : normalizedTarget;
+
+    await this.pinCardOrderForRename(parentPath, file.name, targetFileName);
+    await this.preserveSiblingTitles(file);
+    if (normalizedTarget !== normalizePath(file.path)) {
+      await this.renameFileInternal(file, normalizedTarget);
+    }
+
+    this.pendingTitles.set(file.path, displayTitle);
+    await this.app.fileManager.processFrontMatter(
+      file,
+      (fm: Record<string, unknown>) => {
+        if (
+          needsTitleFrontmatter({
+            displayTitle,
+            fileBasename: file.basename,
+          })
+        ) {
+          fm.title = displayTitle;
+        } else {
+          delete fm.title;
+        }
+      }
+    );
+
+    return file;
+  }
+
+  private async pinCardOrderForRename(
+    folderPath: string,
+    oldFileName: string,
+    newFileName: string
+  ): Promise<void> {
+    const handledByOpenView =
+      this.onCardOrderPinRequested?.(folderPath, oldFileName, newFileName) ??
+      false;
+    if (handledByOpenView) return;
+
+    const normalizedFolder = this.joinPath(folderPath);
+    const settings = this.getSettings();
+
+    for (const boardFile of this.getAllBoardFiles()) {
+      const raw = await this.app.vault.read(boardFile);
+      const config = parseBoardConfig(raw, settings.columns);
+      const boardFolderPath = this.resolveBoardFolderPath(boardFile, config);
+
+      for (const column of config.columns) {
+        const colFolder = this.joinPath(
+          this.resolveColumnFolder(boardFolderPath, column)
+        );
+        if (colFolder !== normalizedFolder) continue;
+
+        const currentCards = this.getCardsForBoard(
+          boardFolderPath,
+          [column],
+          config.cardOrder ?? {}
+        );
+        if (!config.cardOrder) {
+          config.cardOrder = {};
+        }
+        const changed = pinCardInColumnOrder({
+          cardOrder: config.cardOrder,
+          columnId: column.id,
+          currentColumnFileNames: currentCards.map((c) => c.file.name),
+          oldFileName,
+          newFileName,
+        });
+        if (changed) {
+          await this.app.vault.modify(boardFile, serializeBoardConfig(config));
+        }
+        break;
+      }
+    }
+  }
+
+  public async deleteCard(file: TFile): Promise<void> {
+    await this.preserveSiblingTitles(file);
+    this.pendingTitles.delete(file.path);
+    await this.app.vault.trash(file, true);
+  }
+
+  public async handleExternalFileRename(
+    file: TFile,
+    oldPath: string
+  ): Promise<void> {
+    const normalizedNew = normalizePath(file.path);
+    if (this.internalRenamePaths.has(normalizedNew)) {
+      return;
+    }
+    this.pendingTitles.delete(oldPath);
+    if (file.extension !== "md") return;
+
+    const normalizedOld = normalizePath(oldPath);
+    const oldParent = normalizedOld.includes("/")
+      ? normalizedOld.slice(0, normalizedOld.lastIndexOf("/"))
+      : "";
+    const newParent = file.parent
+      ? file.parent.path === "/"
+        ? ""
+        : normalizePath(file.parent.path)
+      : "";
+    if (oldParent !== newParent) return;
+
+    const cache = this.app.metadataCache.getFileCache(file);
+    if (typeof cache?.frontmatter?.title === "string") {
+      await this.app.fileManager.processFrontMatter(
+        file,
+        (fm: Record<string, unknown>) => {
+          delete fm.title;
+        }
+      );
+    }
   }
 
   public getCardEmoji(file: TFile): string | undefined {
@@ -531,14 +824,54 @@ export class NoteService {
   public getUniqueFilePath(
     folderPath: string,
     baseName: string,
-    extension: string
+    extension: string,
+    excludePath?: string
   ): string {
-    let candidate = this.joinPath(folderPath, `${baseName}.${extension}`);
+    const normalizedFolder = this.joinPath(folderPath);
+    const abstractFolder = normalizedFolder
+      ? this.app.vault.getAbstractFileByPath(normalizedFolder)
+      : this.app.vault.getRoot();
+    const existingNames: string[] = [];
+    if (abstractFolder instanceof TFolder) {
+      for (const child of abstractFolder.children) {
+        existingNames.push(child.name);
+      }
+    }
+
+    const normalizedExclude = excludePath
+      ? normalizePath(excludePath)
+      : undefined;
+    let excludeName: string | undefined;
+    if (normalizedExclude) {
+      const excludeParent = normalizedExclude.includes("/")
+        ? normalizedExclude.slice(0, normalizedExclude.lastIndexOf("/"))
+        : "";
+      if (excludeParent === normalizedFolder) {
+        excludeName = normalizedExclude.includes("/")
+          ? normalizedExclude.slice(normalizedExclude.lastIndexOf("/") + 1)
+          : normalizedExclude;
+      }
+    }
+
+    const picked = pickUniqueFileName({
+      baseName,
+      extension,
+      existingNames,
+      excludeName,
+    });
+    let candidate = this.joinPath(normalizedFolder, picked);
     let counter = 1;
-    while (this.app.vault.getAbstractFileByPath(candidate)) {
+    while (true) {
+      const hit = this.app.vault.getAbstractFileByPath(candidate);
+      if (
+        !hit ||
+        (normalizedExclude && normalizePath(hit.path) === normalizedExclude)
+      ) {
+        break;
+      }
       candidate = this.joinPath(
-        folderPath,
-        `${baseName} (${counter}).${extension}`
+        normalizedFolder,
+        `${baseName} (${counter})${extension ? `.${extension}` : ""}`
       );
       counter++;
     }

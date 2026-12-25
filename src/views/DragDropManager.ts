@@ -454,8 +454,9 @@ export class DragDropManager {
         Math.min(targetIndex, targetColumnCards.length)
       );
 
+      let movedFile = draggedCard.file;
       if (isStatusChange) {
-        await this.noteService.moveCardToColumn(
+        movedFile = await this.noteService.moveCardToColumn(
           draggedCard.file,
           ctx.boardFolderPath,
           targetColumn
@@ -465,7 +466,9 @@ export class DragDropManager {
       targetColumnCards.splice(clampedIndex, 0, draggedCard);
       this.onCardOrderChange(
         targetColumn.id,
-        targetColumnCards.map((c) => c.file.name)
+        targetColumnCards.map((c) =>
+          c === draggedCard ? movedFile.name : c.file.name
+        )
       );
 
       if (isStatusChange) {

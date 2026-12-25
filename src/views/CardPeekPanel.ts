@@ -35,6 +35,7 @@ export class CardPeekPanel {
   private openToken = 0;
 
   private onKeyDownBound: (e: KeyboardEvent) => void;
+  private onPointerDownBound: (e: PointerEvent) => void;
   private activeResizeCleanup: (() => void) | null = null;
 
   constructor(deps: CardPeekPanelDeps) {
@@ -85,7 +86,9 @@ export class CardPeekPanel {
     this.onKeyDownBound = (e: KeyboardEvent) => {
       if (!this.isOpen || e.key !== "Escape") return;
       if (
-        document.querySelector(".modal-container, .menu, .suggestion-container")
+        document.querySelector(
+          ".modal-container, .menu, .suggestion-container, .board-column-menu"
+        )
       ) {
         return;
       }
@@ -93,6 +96,35 @@ export class CardPeekPanel {
       this.close();
     };
     window.addEventListener("keydown", this.onKeyDownBound);
+
+    this.onPointerDownBound = (e: PointerEvent) => {
+      if (!this.isOpen) return;
+      if (e.button !== 0 || e.ctrlKey) return;
+      if (this.panelEl.classList.contains("is-resizing")) return;
+
+      const path = e.composedPath();
+      if (path.includes(this.panelEl)) return;
+
+      const target = e.target;
+      if (!(target instanceof Element)) return;
+      if (
+        target.closest(
+          ".modal-container, .menu, .suggestion-container, .popover, .prompt, .board-column-menu, .notice-container, .tooltip"
+        )
+      ) {
+        return;
+      }
+      if (target.closest(".board-card")) {
+        return;
+      }
+
+      this.close();
+    };
+    this.deps.containerEl.addEventListener(
+      "pointerdown",
+      this.onPointerDownBound,
+      true
+    );
   }
 
   public getActiveFilePath(): string | null {
@@ -134,6 +166,11 @@ export class CardPeekPanel {
   }
 
   public close(): void {
+    const activeEl = document.activeElement;
+    if (activeEl instanceof HTMLElement && this.panelEl.contains(activeEl)) {
+      activeEl.blur();
+    }
+
     this.openToken++;
     const wasOpen = this.isOpen;
     this.isOpen = false;
@@ -168,6 +205,11 @@ export class CardPeekPanel {
     this.activeFile = null;
     this.detachLeaf();
     window.removeEventListener("keydown", this.onKeyDownBound);
+    this.deps.containerEl.removeEventListener(
+      "pointerdown",
+      this.onPointerDownBound,
+      true
+    );
     if (this.activeResizeCleanup) {
       this.activeResizeCleanup();
       this.activeResizeCleanup = null;

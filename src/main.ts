@@ -4,6 +4,7 @@ import {
   TFile,
   TFolder,
   WorkspaceLeaf,
+  normalizePath,
   requestUrl,
 } from "obsidian";
 import {
@@ -38,7 +39,9 @@ export default class StatusBoardPlugin extends Plugin {
     this.noteService = new NoteService(
       this.app,
       () => this.settings,
-      () => this.saveData(this.settings)
+      () => this.saveData(this.settings),
+      (folderPath, oldName, newName) =>
+        this.pinCardInActiveViews(folderPath, oldName, newName)
     );
     this.noteEmojiManager = new NoteEmojiManager(
       this.app,
@@ -135,6 +138,13 @@ export default class StatusBoardPlugin extends Plugin {
 
     this.registerEvent(
       this.app.metadataCache.on("changed", (file) => {
+        for (const leaf of this.app.workspace.getLeavesOfType(
+          VIEW_TYPE_STATUS_BOARD
+        )) {
+          if (leaf.view instanceof StatusBoardView) {
+            leaf.view.handleCardMetadataChanged(file);
+          }
+        }
         this.scheduleRefreshActiveViews();
         this.noteEmojiManager.refreshForFile(file);
       })
@@ -186,6 +196,26 @@ export default class StatusBoardPlugin extends Plugin {
               }
             }
           }
+        } else if (file instanceof TFile && file.extension === "md") {
+          const normalizedOld = normalizePath(oldPath);
+          const oldParent = normalizedOld.includes("/")
+            ? normalizedOld.slice(0, normalizedOld.lastIndexOf("/"))
+            : "";
+          const oldName = normalizedOld.includes("/")
+            ? normalizedOld.slice(normalizedOld.lastIndexOf("/") + 1)
+            : normalizedOld;
+          const newParent = file.parent
+            ? file.parent.path === "/"
+              ? ""
+              : normalizePath(file.parent.path)
+            : "";
+
+          if (oldParent === newParent && oldName !== file.name) {
+            this.pinCardInActiveViews(newParent, oldName, file.name);
+          }
+
+          await this.noteService.handleExternalFileRename(file, oldPath);
+          this.noteEmojiManager.refreshForFile(file);
         }
         this.scheduleRefreshActiveViews();
       })
@@ -226,6 +256,29 @@ export default class StatusBoardPlugin extends Plugin {
       this.refreshTimer = null;
       this.refreshActiveViews();
     }, 50);
+  }
+
+  private pinCardInActiveViews(
+    folderPath: string,
+    oldFileName: string,
+    newFileName: string
+  ): boolean {
+    let handled = false;
+    for (const leaf of this.app.workspace.getLeavesOfType(
+      VIEW_TYPE_STATUS_BOARD
+    )) {
+      if (
+        leaf.view instanceof StatusBoardView &&
+        leaf.view.handleCardRenamedInFolder(
+          folderPath,
+          oldFileName,
+          newFileName
+        )
+      ) {
+        handled = true;
+      }
+    }
+    return handled;
   }
 
   public refreshActiveViews(): void {

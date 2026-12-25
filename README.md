@@ -7,7 +7,41 @@ This workspace holds two custom plugins for [Obsidian](https://obsidian.md). Eac
 | Status Board (`status-board`) | `./` (workspace root) | `/Users/tony.ho/Obsidian/.obsidian/plugins/status-board` | Kanban board backed by YAML frontmatter, plus a local Ollama note sorter |
 | File Hider (`file-hider`) | `./file-hider/` | `/Users/tony.ho/Obsidian/.obsidian/plugins/file-hider` | Hides selected files, folders, and path patterns from the File Explorer |
 
-To load changes in Obsidian after building either plugin, press `Cmd + P` and run **Reload app without saving**.
+To load changes in Obsidian after building either plugin, press `Cmd + P` or `Ctrl + P` and run **Reload app without saving**.
+
+## Install both plugins in a new vault
+
+Each plugin only needs three built files inside a vault: `main.js`, `manifest.json`, and `styles.css`. You do not need `node_modules` or the TypeScript source files inside the vault.
+
+### Copy prebuilt files
+
+1. Open your folder in Obsidian with **Manage vaults > Open folder as vault** so Obsidian creates the `.obsidian` directory inside it. Avoid **Create new vault** when opening an existing folder of notes, because **Create** makes a new empty subfolder. On Windows, if your vault sits inside OneDrive, right-click the vault folder in File Explorer and select **Always keep on this device** so Obsidian can read all files locally.
+2. Open **Settings > Community plugins** and click **Turn on community plugins** to leave Restricted Mode.
+3. Open `<Vault>/.obsidian/plugins/` in Finder or File Explorer, creating the `plugins` folder if it does not exist yet. On Windows File Explorer, turn on **View > Show > Hidden items** if `.obsidian` is hidden.
+4. Copy two folders into `<Vault>/.obsidian/plugins/`:
+   - `status-board/` containing `main.js`, `manifest.json`, and `styles.css` from the workspace root
+   - `file-hider/` containing `file-hider/main.js`, `file-hider/manifest.json`, and `file-hider/styles.css`
+5. Return to **Settings > Community plugins**, click the **Reload plugins** button next to **Installed plugins**, and toggle on **Status Board** and **File Hider**.
+
+### Build from source into a custom vault path
+
+If you clone this repository on another machine, run `npm install` at the workspace root first, then set `OBSIDIAN_PLUGIN_DIR` when building each plugin.
+
+On macOS or Linux:
+
+```sh
+OBSIDIAN_PLUGIN_DIR="/path/to/vault/.obsidian/plugins/status-board" npm run build
+cd file-hider
+OBSIDIAN_PLUGIN_DIR="/path/to/vault/.obsidian/plugins/file-hider" npm run build
+```
+
+On Windows PowerShell:
+
+```powershell
+$env:OBSIDIAN_PLUGIN_DIR="C:\Path\To\Vault\.obsidian\plugins\status-board"; npm run build
+cd file-hider
+$env:OBSIDIAN_PLUGIN_DIR="C:\Path\To\Vault\.obsidian\plugins\file-hider"; npm run build
+```
 
 ---
 

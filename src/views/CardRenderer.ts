@@ -109,6 +109,15 @@ export class CardRenderer {
 
       menu.addItem((item) => {
         item
+          .setTitle("Rename")
+          .setIcon("pencil")
+          .onClick(() => {
+            this.startInlineCardRename(cardEl, titleEl, card);
+          });
+      });
+
+      menu.addItem((item) => {
+        item
           .setTitle("Open in new tab")
           .setIcon("file-text")
           .onClick(() => {
@@ -157,7 +166,7 @@ export class CardRenderer {
           .setIcon("trash")
           .setWarning(true)
           .onClick(async () => {
-            await this.app.vault.trash(card.file, true);
+            await this.noteService.deleteCard(card.file);
             this.onBoardChange();
           });
       });
@@ -173,5 +182,58 @@ export class CardRenderer {
     );
 
     return cardEl;
+  }
+
+  private startInlineCardRename(
+    cardEl: HTMLElement,
+    titleEl: HTMLElement,
+    card: CardData
+  ): void {
+    if (!titleEl.parentElement) return;
+
+    cardEl.setAttribute("draggable", "false");
+    const input = document.createElement("input");
+    input.type = "text";
+    input.value = card.title;
+    input.className = "board-card-title-input";
+    titleEl.replaceWith(input);
+    input.focus();
+    input.select();
+
+    let finished = false;
+    const finish = async (commit: boolean) => {
+      if (finished) return;
+      finished = true;
+      cardEl.setAttribute("draggable", "true");
+      const nextTitle = input.value.trim();
+      if (!commit || !nextTitle || nextTitle === card.title) {
+        input.replaceWith(titleEl);
+        return;
+      }
+      await this.noteService.renameCard(card.file, nextTitle);
+      this.onBoardChange();
+    };
+
+    input.addEventListener("pointerdown", (e) => e.stopPropagation());
+    input.addEventListener("mousedown", (e) => e.stopPropagation());
+    input.addEventListener("click", (e) => e.stopPropagation());
+    input.addEventListener("dblclick", (e) => e.stopPropagation());
+    input.addEventListener("dragstart", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    });
+    input.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Enter") {
+        e.preventDefault();
+        void finish(true);
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        void finish(false);
+      }
+    });
+    input.addEventListener("blur", () => {
+      void finish(true);
+    });
   }
 }

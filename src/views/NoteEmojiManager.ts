@@ -8,6 +8,8 @@ export class NoteEmojiManager {
   private app: App;
   private noteService: NoteService;
   private onEmojiChanged: () => void;
+  private boardCardPaths = new Set<string>();
+  private inlineTitleCleanups = new Map<HTMLElement, () => void>();
 
   constructor(
     app: App,
@@ -41,6 +43,7 @@ export class NoteEmojiManager {
     const file = view.file;
 
     if (!file) {
+      this.detachInlineTitles(view.contentEl);
       this.removeBars(view.contentEl);
       return;
     }
@@ -49,21 +52,124 @@ export class NoteEmojiManager {
     if (view.file?.path !== file.path) return;
 
     if (!isCard) {
+      this.boardCardPaths.delete(file.path);
+      this.detachInlineTitles(view.contentEl);
       this.removeBars(view.contentEl);
       return;
     }
 
+    this.boardCardPaths.add(file.path);
     const currentEmoji = this.noteService.getCardEmoji(file);
-    this.renderBars(view, file, currentEmoji);
+    const currentTitle = this.noteService.getCardTitle(file);
+    this.renderBars(view, file, currentEmoji, currentTitle);
   }
 
   public cleanup(): void {
     const leaves = this.app.workspace.getLeavesOfType("markdown");
     for (const leaf of leaves) {
       if (leaf.view instanceof MarkdownView) {
+        this.detachInlineTitles(leaf.view.contentEl);
         this.removeBars(leaf.view.contentEl);
       }
     }
+    for (const detach of this.inlineTitleCleanups.values()) {
+      detach();
+    }
+    this.inlineTitleCleanups.clear();
+    this.boardCardPaths.clear();
+  }
+
+  private detachInlineTitles(container: HTMLElement): void {
+    const titles = container.querySelectorAll<HTMLElement>(".inline-title");
+    titles.forEach((el) => {
+      const detach = this.inlineTitleCleanups.get(el);
+      if (detach) {
+        detach();
+        this.inlineTitleCleanups.delete(el);
+      }
+    });
+  }
+
+  private syncInlineTitle(
+    view: MarkdownView,
+    sizer: HTMLElement,
+    displayTitle: string
+  ): void {
+    const inlineTitle = sizer.querySelector<HTMLElement>(".inline-title");
+    if (!inlineTitle) return;
+
+    if (
+      document.activeElement !== inlineTitle &&
+      inlineTitle.textContent !== displayTitle
+    ) {
+      inlineTitle.textContent = displayTitle;
+    }
+
+    if (this.inlineTitleCleanups.has(inlineTitle)) {
+      return;
+    }
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      const activeFile = view.file;
+      if (!activeFile || !this.boardCardPaths.has(activeFile.path)) return;
+
+      if (e.key === "Enter") {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        inlineTitle.blur();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        inlineTitle.dataset.cancelEdit = "true";
+        inlineTitle.textContent = this.noteService.getCardTitle(activeFile);
+        inlineTitle.blur();
+      }
+    };
+
+    const onBlur = (e: FocusEvent) => {
+      const activeFile = view.file;
+      if (!activeFile || !this.boardCardPaths.has(activeFile.path)) return;
+
+      e.stopImmediatePropagation();
+
+      if (inlineTitle.dataset.cancelEdit === "true") {
+        delete inlineTitle.dataset.cancelEdit;
+        inlineTitle.textContent = this.noteService.getCardTitle(activeFile);
+        return;
+      }
+
+      const currentTitle = this.noteService.getCardTitle(activeFile);
+      const nextTitle = (inlineTitle.textContent ?? "")
+        .replace(/[\r\n]+/g, " ")
+        .trim();
+
+      if (!nextTitle || nextTitle === currentTitle) {
+        inlineTitle.textContent = currentTitle;
+        return;
+      }
+
+      const prevPath = activeFile.path;
+      void this.noteService
+        .renameCard(activeFile, nextTitle)
+        .then((renamedFile) => {
+          this.boardCardPaths.delete(prevPath);
+          this.boardCardPaths.add(renamedFile.path);
+          if (
+            view.file?.path === renamedFile.path &&
+            document.activeElement !== inlineTitle
+          ) {
+            inlineTitle.textContent = this.noteService.getCardTitle(renamedFile);
+          }
+          this.onEmojiChanged();
+        });
+    };
+
+    inlineTitle.addEventListener("keydown", onKeyDown, true);
+    inlineTitle.addEventListener("blur", onBlur, true);
+    this.inlineTitleCleanups.set(inlineTitle, () => {
+      inlineTitle.removeEventListener("keydown", onKeyDown, true);
+      inlineTitle.removeEventListener("blur", onBlur, true);
+    });
   }
 
   private removeBars(container: HTMLElement): void {
@@ -75,6 +181,7 @@ export class NoteEmojiManager {
     view: MarkdownView,
     file: TFile,
     currentEmoji: string | undefined,
+    currentTitle: string,
     retried = false
   ): void {
     const sizers = [
@@ -86,11 +193,21 @@ export class NoteEmojiManager {
       if (!retried) {
         window.requestAnimationFrame(() => {
           if (view.file?.path === file.path) {
-            this.renderBars(view, file, this.noteService.getCardEmoji(file), true);
+            this.renderBars(
+              view,
+              file,
+              this.noteService.getCardEmoji(file),
+              this.noteService.getCardTitle(file),
+              true
+            );
           }
         });
       }
       return;
+    }
+
+    for (const sizer of sizers) {
+      this.syncInlineTitle(view, sizer, currentTitle);
     }
 
     const emojiKey = currentEmoji ?? "";
@@ -171,7 +288,12 @@ export class NoteEmojiManager {
         const nextEmoji = isSelected ? null : option.emoji;
         await this.noteService.setCardEmoji(file, nextEmoji);
         if (view.file?.path === file.path) {
-          this.renderBars(view, file, nextEmoji ?? undefined);
+          this.renderBars(
+            view,
+            file,
+            nextEmoji ?? undefined,
+            this.noteService.getCardTitle(file)
+          );
         }
         this.onEmojiChanged();
       });
@@ -196,7 +318,12 @@ export class NoteEmojiManager {
         e.stopPropagation();
         await this.noteService.setCardEmoji(file, null);
         if (view.file?.path === file.path) {
-          this.renderBars(view, file, undefined);
+          this.renderBars(
+            view,
+            file,
+            undefined,
+            this.noteService.getCardTitle(file)
+          );
         }
         this.onEmojiChanged();
       });

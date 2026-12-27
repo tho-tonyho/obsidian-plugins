@@ -1,5 +1,8 @@
 import {
+  Keymap,
+  Menu,
   Notice,
+  Platform,
   TFile,
   TFolder,
   TextComponent,
@@ -21,11 +24,34 @@ import {
 } from "../types";
 import { NoteService } from "../services/NoteService";
 import { pinCardInColumnOrder } from "../services/cardTitle";
+import {
+  computeShiftRangePaths,
+  normalizeRect,
+  rectsIntersect,
+} from "../services/batchMove";
 import { DragDropManager } from "./DragDropManager";
 import { CardRenderer } from "./CardRenderer";
 import { CardPeekPanel } from "./CardPeekPanel";
 
 export const VIEW_TYPE_STATUS_BOARD = "status-board-view";
+
+const MARQUEE_THRESHOLD_PX = 4;
+
+interface MarqueeSession {
+  startClientX: number;
+  startClientY: number;
+  startBoardX: number;
+  startBoardY: number;
+  startCardsEl: HTMLElement | null;
+  startCardsScrollTop: number;
+  additive: boolean;
+  baseSelection: Set<string>;
+  started: boolean;
+  boxEl: HTMLElement | null;
+  onMove: (e: PointerEvent) => void;
+  onUp: (e: PointerEvent) => void;
+  onKeyDown: (e: KeyboardEvent) => void;
+}
 
 export class StatusBoardView extends TextFileView {
   private noteService: NoteService;
@@ -41,8 +67,13 @@ export class StatusBoardView extends TextFileView {
   private searchInput: TextComponent | null = null;
   private countBadgeEl: HTMLElement | null = null;
   private columnsContainerEl: HTMLElement | null = null;
+  private selectionBarEl: HTMLElement | null = null;
+  private selectionCountEl: HTMLElement | null = null;
   private renderedColumnOrder = new Map<string, string[]>();
   private renderedCardTitles = new Map<string, string>();
+  private selectedCardPaths = new Set<string>();
+  private selectionAnchorPath: string | null = null;
+  private marqueeSession: MarqueeSession | null = null;
   private activeColumnMenu: {
     menuEl: HTMLElement;
     triggerBtn: HTMLElement;
@@ -74,7 +105,10 @@ export class StatusBoardView extends TextFileView {
       () => this.refresh(),
       (sourceIndex, targetIndex) => this.reorderColumns(sourceIndex, targetIndex),
       (columnId, orderedFileNames) =>
-        this.updateColumnCardOrder(columnId, orderedFileNames)
+        this.updateColumnCardOrder(columnId, orderedFileNames),
+      () => this.selectedCardPaths,
+      (paths) => this.setSelectedCardPaths(paths),
+      (oldPath, newPath) => this.replaceSelectedCardPath(oldPath, newPath)
     );
     this.cardRenderer = new CardRenderer(
       this.app,
@@ -83,14 +117,17 @@ export class StatusBoardView extends TextFileView {
       this.getSettings,
       getBoardContext,
       () => this.refresh(),
-      (card) => {
-        if (this.peekPanel?.getActiveFilePath() === card.path) {
-          this.peekPanel.close();
-          return;
-        }
-        void this.peekPanel?.open(card.file);
-      },
-      () => this.peekPanel?.getActiveFilePath() ?? null
+      (card, cardsInColumn, e) =>
+        this.handleCardClick(card, cardsInColumn, e),
+      () => this.peekPanel?.getActiveFilePath() ?? null,
+      {
+        isSelected: (filePath) => this.selectedCardPaths.has(filePath),
+        getSelectedCount: () => this.selectedCardPaths.size,
+        clearSelection: () => this.clearSelection(),
+        moveSelectedToColumn: (column) =>
+          this.moveSelectedCardsToColumn(column),
+        deleteSelected: () => this.deleteSelectedCards(),
+      }
     );
   }
 
@@ -196,6 +233,8 @@ export class StatusBoardView extends TextFileView {
       }
       this.renderedColumnOrder.clear();
       this.renderedCardTitles.clear();
+      this.selectedCardPaths.clear();
+      this.selectionAnchorPath = null;
       this.peekPanel?.close();
     }
     this.boardConfig = parseBoardConfig(data, this.getSettings().columns);
@@ -233,8 +272,11 @@ export class StatusBoardView extends TextFileView {
     if (this.searchInput) {
       this.searchInput.setValue("");
     }
+    this.cleanupMarqueeSession(false);
     this.renderedColumnOrder.clear();
     this.renderedCardTitles.clear();
+    this.selectedCardPaths.clear();
+    this.selectionAnchorPath = null;
     this.peekPanel?.close();
     if (this.columnsContainerEl) {
       this.columnsContainerEl.empty();
@@ -250,6 +292,8 @@ export class StatusBoardView extends TextFileView {
     const boardRoot = this.contentEl.createDiv({ cls: "status-board-root" });
     this.renderToolbar(boardRoot);
     this.columnsContainerEl = boardRoot.createDiv({ cls: "board-columns" });
+    this.attachMarqueeHandlers(this.columnsContainerEl);
+    this.renderSelectionBar(boardRoot);
     this.peekPanel = new CardPeekPanel({
       app: this.app,
       containerEl: boardRoot,
@@ -260,15 +304,41 @@ export class StatusBoardView extends TextFileView {
       window,
       "keydown",
       (e: KeyboardEvent) => {
+        if (this.app.workspace.getActiveViewOfType(StatusBoardView) !== this) {
+          return;
+        }
+        if (
+          e.key === "Escape" &&
+          !this.marqueeSession &&
+          !this.peekPanel?.getActiveFilePath() &&
+          this.selectedCardPaths.size > 0
+        ) {
+          if (
+            document.querySelector(
+              ".modal-container, .menu, .suggestion-container, .board-column-menu"
+            )
+          ) {
+            return;
+          }
+          const activeEl = document.activeElement;
+          if (
+            activeEl instanceof HTMLInputElement ||
+            activeEl instanceof HTMLTextAreaElement ||
+            (activeEl instanceof HTMLElement && activeEl.isContentEditable)
+          ) {
+            return;
+          }
+          e.preventDefault();
+          this.clearSelection();
+          return;
+        }
+
         if (
           e.key.toLowerCase() !== "f" ||
           (!e.ctrlKey && !e.metaKey) ||
           e.altKey ||
           e.shiftKey
         ) {
-          return;
-        }
-        if (this.app.workspace.getActiveViewOfType(StatusBoardView) !== this) {
           return;
         }
         if (document.querySelector(".modal-container")) {
@@ -293,6 +363,7 @@ export class StatusBoardView extends TextFileView {
   }
 
   public async onClose(): Promise<void> {
+    this.cleanupMarqueeSession(false);
     this.closeColumnMenu();
     this.dragDropManager.cleanupDragVisuals();
     this.peekPanel?.destroy();
@@ -329,8 +400,18 @@ export class StatusBoardView extends TextFileView {
 
     this.renderedColumnOrder.clear();
     this.renderedCardTitles.clear();
+    const existingPaths = new Set<string>();
     for (const card of cards) {
       this.renderedCardTitles.set(card.path, card.title);
+      existingPaths.add(card.path);
+    }
+    for (const path of Array.from(this.selectedCardPaths)) {
+      if (!existingPaths.has(path)) {
+        this.selectedCardPaths.delete(path);
+      }
+    }
+    if (this.selectionAnchorPath && !existingPaths.has(this.selectionAnchorPath)) {
+      this.selectionAnchorPath = null;
     }
     for (const column of ctx.columns) {
       this.renderedColumnOrder.set(
@@ -370,7 +451,430 @@ export class StatusBoardView extends TextFileView {
 
     this.renderAddColumnCard(columnsContainer, ctx.boardFolderPath);
     columnsContainer.scrollLeft = prevScrollLeft;
+    this.updateSelectionBar();
     this.peekPanel?.refreshIfOpen();
+  }
+
+  private renderSelectionBar(parent: HTMLElement): void {
+    const bar = parent.createDiv({ cls: "board-selection-bar hidden" });
+    this.selectionCountEl = bar.createSpan({
+      cls: "board-selection-count",
+      text: "0 selected",
+    });
+
+    const moveBtn = bar.createEl("button", {
+      cls: "board-selection-btn",
+      title: "Move selected notes to column",
+    });
+    const moveIcon = moveBtn.createSpan({ cls: "board-selection-btn-icon" });
+    setIcon(moveIcon, "arrow-right");
+    moveBtn.createSpan({ text: "Move to" });
+    moveBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const ctx = this.getBoardContext();
+      if (!ctx || this.selectedCardPaths.size === 0) return;
+      const menu = new Menu();
+      for (const col of ctx.columns) {
+        menu.addItem((item) => {
+          item
+            .setTitle(col.title)
+            .setIcon("arrow-right")
+            .onClick(async () => {
+              await this.moveSelectedCardsToColumn(col);
+            });
+        });
+      }
+      const rect = moveBtn.getBoundingClientRect();
+      menu.showAtPosition({ x: rect.left, y: Math.max(8, rect.top - 8) });
+    });
+
+    const deleteBtn = bar.createEl("button", {
+      cls: "board-selection-btn is-danger",
+      title: "Delete selected notes",
+    });
+    const deleteIcon = deleteBtn.createSpan({ cls: "board-selection-btn-icon" });
+    setIcon(deleteIcon, "trash-2");
+    deleteBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      void this.deleteSelectedCards();
+    });
+
+    const clearBtn = bar.createEl("button", {
+      cls: "board-selection-icon-btn",
+      title: "Clear selection (Esc)",
+    });
+    setIcon(clearBtn, "x");
+    clearBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.clearSelection();
+    });
+
+    this.selectionBarEl = bar;
+  }
+
+  private handleCardClick(
+    card: CardData,
+    cardsInColumn: CardData[],
+    e: MouseEvent
+  ): void {
+    const isMod = Boolean(Keymap.isModEvent(e));
+
+    if (e.shiftKey) {
+      e.preventDefault();
+      const activePeekPath = this.peekPanel?.getActiveFilePath() ?? null;
+      const anchor = this.selectionAnchorPath ?? activePeekPath;
+      const columnPaths = cardsInColumn.map((c) => c.path);
+      const rangePaths = computeShiftRangePaths({
+        columnPaths,
+        anchorPath: anchor,
+        clickedPath: card.path,
+      });
+
+      const anchorInSameColumn =
+        anchor !== null && columnPaths.includes(anchor);
+      if (!isMod && anchorInSameColumn) {
+        const colSet = new Set(columnPaths);
+        for (const existing of Array.from(this.selectedCardPaths)) {
+          if (colSet.has(existing)) {
+            this.selectedCardPaths.delete(existing);
+          }
+        }
+      } else if (activePeekPath && this.selectedCardPaths.size === 0) {
+        this.selectedCardPaths.add(activePeekPath);
+      }
+
+      for (const p of rangePaths) {
+        this.selectedCardPaths.add(p);
+      }
+      if (!this.selectionAnchorPath) {
+        this.selectionAnchorPath = anchor ?? card.path;
+      }
+      this.peekPanel?.close();
+      this.syncSelectedCardDOM();
+      return;
+    }
+
+    if (isMod) {
+      e.preventDefault();
+      const activePeekPath = this.peekPanel?.getActiveFilePath() ?? null;
+      if (activePeekPath && this.selectedCardPaths.size === 0) {
+        if (activePeekPath === card.path) {
+          this.peekPanel?.close();
+          this.selectionAnchorPath = null;
+          this.syncSelectedCardDOM();
+          return;
+        }
+        this.selectedCardPaths.add(activePeekPath);
+      }
+
+      if (this.selectedCardPaths.has(card.path)) {
+        this.selectedCardPaths.delete(card.path);
+      } else {
+        this.selectedCardPaths.add(card.path);
+      }
+      this.selectionAnchorPath = card.path;
+      this.peekPanel?.close();
+      this.syncSelectedCardDOM();
+      return;
+    }
+
+    if (this.selectedCardPaths.size > 0) {
+      this.selectedCardPaths.clear();
+      this.syncSelectedCardDOM();
+    }
+
+    this.selectionAnchorPath = card.path;
+    if (this.peekPanel?.getActiveFilePath() === card.path) {
+      this.peekPanel.close();
+      return;
+    }
+    void this.peekPanel?.open(card.file);
+  }
+
+  private setSelectedCardPaths(paths: readonly string[]): void {
+    this.selectedCardPaths = new Set(paths);
+    this.syncSelectedCardDOM();
+  }
+
+  private replaceSelectedCardPath(oldPath: string, newPath: string): void {
+    if (this.selectedCardPaths.has(oldPath)) {
+      this.selectedCardPaths.delete(oldPath);
+      this.selectedCardPaths.add(newPath);
+    }
+    if (this.selectionAnchorPath === oldPath) {
+      this.selectionAnchorPath = newPath;
+    }
+  }
+
+  private clearSelection(): void {
+    if (this.selectedCardPaths.size === 0) return;
+    this.selectedCardPaths.clear();
+    this.syncSelectedCardDOM();
+  }
+
+  private syncSelectedCardDOM(): void {
+    const container = this.columnsContainerEl;
+    if (container) {
+      const cardEls = container.querySelectorAll<HTMLElement>(
+        ".board-card[data-file-path]"
+      );
+      for (const el of Array.from(cardEls)) {
+        const path = el.dataset.filePath;
+        el.classList.toggle(
+          "is-selected",
+          Boolean(path && this.selectedCardPaths.has(path))
+        );
+      }
+    }
+    this.updateSelectionBar();
+  }
+
+  private updateSelectionBar(): void {
+    if (!this.selectionBarEl || !this.selectionCountEl) return;
+    const count = this.selectedCardPaths.size;
+    if (count > 1) {
+      this.selectionCountEl.setText(`${count} selected`);
+      this.selectionBarEl.classList.remove("hidden");
+    } else {
+      this.selectionBarEl.classList.add("hidden");
+    }
+  }
+
+  private async moveSelectedCardsToColumn(column: StatusColumn): Promise<void> {
+    if (this.selectedCardPaths.size === 0) return;
+    const paths = Array.from(this.selectedCardPaths);
+    await this.dragDropManager.moveCardsBatch(paths, column.title, {
+      kind: "end",
+    });
+  }
+
+  private async deleteSelectedCards(): Promise<void> {
+    const ctx = this.getBoardContext();
+    if (!ctx || this.selectedCardPaths.size === 0) return;
+
+    const allCards = this.noteService.getCardsForBoard(
+      ctx.boardFolderPath,
+      ctx.columns,
+      ctx.cardOrder
+    );
+    const toDelete = allCards.filter((c) => this.selectedCardPaths.has(c.path));
+    if (toDelete.length === 0) return;
+
+    for (const card of toDelete) {
+      await this.noteService.deleteCard(card.file);
+    }
+    this.selectedCardPaths.clear();
+    this.selectionAnchorPath = null;
+    new Notice(`Deleted ${toDelete.length} notes`);
+    this.refresh();
+  }
+
+  private attachMarqueeHandlers(columnsContainer: HTMLElement): void {
+    columnsContainer.addEventListener("pointerdown", (e: PointerEvent) => {
+      if (e.button !== 0 || (Platform.isMacOS && e.ctrlKey)) return;
+      if (this.marqueeSession) return;
+      if (this.dragDropManager.getActiveDrag() !== null) return;
+
+      const target = e.target;
+      if (!(target instanceof Element)) return;
+      if (
+        target.closest(
+          ".board-card, .board-column-header, .board-column-collapsed-header, .board-column-collapsed-body, button, input, textarea, a, .board-inline-new-card, .board-add-column-form"
+        )
+      ) {
+        return;
+      }
+
+      const containerRect = columnsContainer.getBoundingClientRect();
+      const startCardsEl = target.closest<HTMLElement>(".board-column-cards");
+      const additive = e.shiftKey || Boolean(Keymap.isModEvent(e));
+      const baseSelection = additive
+        ? new Set(this.selectedCardPaths)
+        : new Set<string>();
+
+      const session: MarqueeSession = {
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        startBoardX:
+          e.clientX - containerRect.left + columnsContainer.scrollLeft,
+        startBoardY:
+          e.clientY - containerRect.top + columnsContainer.scrollTop,
+        startCardsEl,
+        startCardsScrollTop: startCardsEl?.scrollTop ?? 0,
+        additive,
+        baseSelection,
+        started: false,
+        boxEl: null,
+        onMove: (ev: PointerEvent) => this.handleMarqueeMove(ev),
+        onUp: () => this.finishMarqueeSession(false),
+        onKeyDown: (ev: KeyboardEvent) => {
+          if (ev.key === "Escape" && this.marqueeSession?.started) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            this.finishMarqueeSession(true);
+          }
+        },
+      };
+
+      this.marqueeSession = session;
+      window.addEventListener("pointermove", session.onMove);
+      window.addEventListener("pointerup", session.onUp);
+      window.addEventListener("pointercancel", session.onUp);
+      window.addEventListener("keydown", session.onKeyDown, true);
+    });
+  }
+
+  private handleMarqueeMove(e: PointerEvent): void {
+    const session = this.marqueeSession;
+    const columnsContainer = this.columnsContainerEl;
+    if (!session || !columnsContainer) return;
+
+    if (!session.started) {
+      const dist = Math.hypot(
+        e.clientX - session.startClientX,
+        e.clientY - session.startClientY
+      );
+      if (dist < MARQUEE_THRESHOLD_PX) return;
+
+      session.started = true;
+      session.boxEl = document.createElement("div");
+      session.boxEl.className = "board-marquee-selection";
+      document.body.appendChild(session.boxEl);
+      document.body.classList.add("is-marquee-selecting");
+    }
+
+    e.preventDefault();
+    this.autoScrollDuringMarquee(columnsContainer, e.clientX, e.clientY);
+
+    const containerRect = columnsContainer.getBoundingClientRect();
+    const cardsScrollDeltaY = session.startCardsEl
+      ? session.startCardsEl.scrollTop - session.startCardsScrollTop
+      : 0;
+    const anchorClientX =
+      session.startBoardX - columnsContainer.scrollLeft + containerRect.left;
+    const anchorClientY =
+      session.startBoardY -
+      columnsContainer.scrollTop -
+      cardsScrollDeltaY +
+      containerRect.top;
+
+    const rawRect = normalizeRect(
+      anchorClientX,
+      anchorClientY,
+      e.clientX,
+      e.clientY
+    );
+
+    const clampedLeft = Math.max(containerRect.left, rawRect.left);
+    const clampedTop = Math.max(containerRect.top, rawRect.top);
+    const clampedRight = Math.min(containerRect.right, rawRect.right);
+    const clampedBottom = Math.min(containerRect.bottom, rawRect.bottom);
+
+    if (session.boxEl) {
+      const width = Math.max(0, clampedRight - clampedLeft);
+      const height = Math.max(0, clampedBottom - clampedTop);
+      session.boxEl.style.left = `${clampedLeft}px`;
+      session.boxEl.style.top = `${clampedTop}px`;
+      session.boxEl.style.width = `${width}px`;
+      session.boxEl.style.height = `${height}px`;
+    }
+
+    const nextSelected = new Set(session.baseSelection);
+    let lastHitPath: string | null = null;
+    const cardEls = columnsContainer.querySelectorAll<HTMLElement>(
+      ".board-card[data-file-path]"
+    );
+    for (const cardEl of Array.from(cardEls)) {
+      const path = cardEl.dataset.filePath;
+      if (!path) continue;
+      const cardRect = cardEl.getBoundingClientRect();
+      if (rectsIntersect(rawRect, cardRect)) {
+        nextSelected.add(path);
+        lastHitPath = path;
+      }
+    }
+
+    this.selectedCardPaths = nextSelected;
+    if (lastHitPath) {
+      this.selectionAnchorPath = lastHitPath;
+    }
+    this.syncSelectedCardDOM();
+  }
+
+  private autoScrollDuringMarquee(
+    columnsContainer: HTMLElement,
+    clientX: number,
+    clientY: number
+  ): void {
+    const rect = columnsContainer.getBoundingClientRect();
+    const edgeX = 56;
+    const maxStepX = 16;
+
+    if (clientX < rect.left + edgeX) {
+      const ratio = 1 - Math.max(0, clientX - rect.left) / edgeX;
+      columnsContainer.scrollLeft -= Math.ceil(ratio * maxStepX);
+    } else if (clientX > rect.right - edgeX) {
+      const ratio = 1 - Math.max(0, rect.right - clientX) / edgeX;
+      columnsContainer.scrollLeft += Math.ceil(ratio * maxStepX);
+    }
+
+    const columnEls = columnsContainer.querySelectorAll<HTMLElement>(
+      ".board-column:not(.is-collapsed)"
+    );
+    const edgeY = 48;
+    const maxStepY = 14;
+    for (const colEl of Array.from(columnEls)) {
+      const colRect = colEl.getBoundingClientRect();
+      if (clientX < colRect.left || clientX > colRect.right) continue;
+      const cardsEl = colEl.querySelector<HTMLElement>(".board-column-cards");
+      if (!cardsEl) break;
+      const cardsRect = cardsEl.getBoundingClientRect();
+      if (clientY < cardsRect.top + edgeY) {
+        const ratio = 1 - Math.max(0, clientY - cardsRect.top) / edgeY;
+        cardsEl.scrollTop -= Math.ceil(ratio * maxStepY);
+      } else if (clientY > cardsRect.bottom - edgeY) {
+        const ratio = 1 - Math.max(0, cardsRect.bottom - clientY) / edgeY;
+        cardsEl.scrollTop += Math.ceil(ratio * maxStepY);
+      }
+      break;
+    }
+  }
+
+  private finishMarqueeSession(cancelled: boolean): void {
+    const session = this.marqueeSession;
+    if (!session) return;
+
+    const wasStarted = session.started;
+    const additive = session.additive;
+    const baseSelection = session.baseSelection;
+
+    this.cleanupMarqueeSession(false);
+
+    if (cancelled && wasStarted) {
+      this.selectedCardPaths = baseSelection;
+      this.syncSelectedCardDOM();
+      return;
+    }
+
+    if (!wasStarted && !additive && this.selectedCardPaths.size > 0) {
+      this.clearSelection();
+    }
+  }
+
+  private cleanupMarqueeSession(restoreBase: boolean): void {
+    const session = this.marqueeSession;
+    if (!session) return;
+
+    window.removeEventListener("pointermove", session.onMove);
+    window.removeEventListener("pointerup", session.onUp);
+    window.removeEventListener("pointercancel", session.onUp);
+    window.removeEventListener("keydown", session.onKeyDown, true);
+    session.boxEl?.remove();
+    document.body.classList.remove("is-marquee-selecting");
+    if (restoreBase) {
+      this.selectedCardPaths = session.baseSelection;
+    }
+    this.marqueeSession = null;
   }
 
   private updatePeekedCardHighlight(activePath: string | null): void {
@@ -486,7 +990,11 @@ export class StatusBoardView extends TextFileView {
     if (!this.boardConfig.cardOrder) {
       this.boardConfig.cardOrder = {};
     }
-    this.boardConfig.cardOrder[columnId] = orderedFileNames;
+    if (orderedFileNames.length > 0) {
+      this.boardConfig.cardOrder[columnId] = orderedFileNames;
+    } else {
+      delete this.boardConfig.cardOrder[columnId];
+    }
     this.requestSave();
   }
 
@@ -548,6 +1056,7 @@ export class StatusBoardView extends TextFileView {
     const dot = headerLeft.createSpan({ cls: "board-column-dot" });
     if (column.color) {
       dot.style.backgroundColor = column.color;
+      columnEl.style.setProperty("--board-column-color", column.color);
     }
 
     const titleEl = headerLeft.createSpan({
@@ -665,6 +1174,7 @@ export class StatusBoardView extends TextFileView {
     const dot = bodyEl.createSpan({ cls: "board-column-dot" });
     if (column.color) {
       dot.style.backgroundColor = column.color;
+      columnEl.style.setProperty("--board-column-color", column.color);
     }
     bodyEl.createSpan({
       cls: "board-column-collapsed-title",

@@ -3,6 +3,7 @@ import {
   Component,
   Keymap,
   MarkdownRenderer,
+  Platform,
   TFile,
   WorkspaceLeaf,
   setIcon,
@@ -99,7 +100,7 @@ export class CardPeekPanel {
 
     this.onPointerDownBound = (e: PointerEvent) => {
       if (!this.isOpen) return;
-      if (e.button !== 0 || e.ctrlKey) return;
+      if (e.button !== 0 || (Platform.isMacOS && e.ctrlKey)) return;
       if (this.panelEl.classList.contains("is-resizing")) return;
 
       const path = e.composedPath();

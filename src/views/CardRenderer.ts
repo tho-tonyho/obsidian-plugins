@@ -1,7 +1,20 @@
 import { App, Keymap, Menu, setIcon } from "obsidian";
-import { BoardContext, CardData, StatusBoardSettings } from "../types";
+import {
+  BoardContext,
+  CardData,
+  StatusBoardSettings,
+  StatusColumn,
+} from "../types";
 import { DragDropManager } from "./DragDropManager";
 import { NoteService } from "../services/NoteService";
+
+export interface CardSelectionBindings {
+  isSelected: (filePath: string) => boolean;
+  getSelectedCount: () => number;
+  clearSelection: () => void;
+  moveSelectedToColumn: (column: StatusColumn) => Promise<void>;
+  deleteSelected: () => Promise<void>;
+}
 
 export class CardRenderer {
   private app: App;
@@ -16,6 +29,7 @@ export class CardRenderer {
     e: MouseEvent
   ) => void;
   private getActiveCardPath?: () => string | null;
+  private selection?: CardSelectionBindings;
 
   constructor(
     app: App,
@@ -29,7 +43,8 @@ export class CardRenderer {
       cardsInColumn: CardData[],
       e: MouseEvent
     ) => void,
-    getActiveCardPath?: () => string | null
+    getActiveCardPath?: () => string | null,
+    selection?: CardSelectionBindings
   ) {
     this.app = app;
     this.noteService = noteService;
@@ -39,6 +54,7 @@ export class CardRenderer {
     this.onBoardChange = onBoardChange;
     this.onCardClick = onCardClick;
     this.getActiveCardPath = getActiveCardPath;
+    this.selection = selection;
   }
 
   public renderCard(
@@ -52,6 +68,9 @@ export class CardRenderer {
     cardEl.dataset.filePath = card.path;
     if (this.getActiveCardPath?.() === card.path) {
       cardEl.classList.add("is-peeked");
+    }
+    if (this.selection?.isSelected(card.path)) {
+      cardEl.classList.add("is-selected");
     }
 
     const headerRow = cardEl.createDiv({ cls: "board-card-header" });
@@ -90,22 +109,79 @@ export class CardRenderer {
 
     cardEl.addEventListener("click", (e) => {
       if (cardEl.classList.contains("is-dragging")) return;
+      if (this.onCardClick) {
+        this.onCardClick(card, cardsInColumn, e);
+        return;
+      }
       if (Keymap.isModEvent(e)) {
         const leaf = this.app.workspace.getLeaf("tab");
         leaf.openFile(card.file);
-        return;
-      }
-      if (this.onCardClick) {
-        this.onCardClick(card, cardsInColumn, e);
         return;
       }
       const leaf = this.app.workspace.getLeaf(false);
       leaf.openFile(card.file);
     });
 
+    cardEl.addEventListener("auxclick", (e) => {
+      if (e.button === 1) {
+        e.preventDefault();
+        const leaf = this.app.workspace.getLeaf("tab");
+        void leaf.openFile(card.file);
+      }
+    });
+
     cardEl.addEventListener("contextmenu", (e) => {
       e.preventDefault();
       const menu = new Menu();
+      const ctx = this.getBoardContext();
+      const selectedCount = this.selection?.getSelectedCount() ?? 0;
+      const isInMultiSelection =
+        Boolean(this.selection?.isSelected(card.path)) && selectedCount > 1;
+
+      if (isInMultiSelection && this.selection) {
+        const selection = this.selection;
+        if (ctx) {
+          for (const col of ctx.columns) {
+            menu.addItem((item) => {
+              item
+                .setTitle(`Move ${selectedCount} notes to "${col.title}"`)
+                .setIcon("arrow-right")
+                .onClick(async () => {
+                  await selection.moveSelectedToColumn(col);
+                });
+            });
+          }
+          menu.addSeparator();
+        }
+
+        menu.addItem((item) => {
+          item
+            .setTitle("Clear selection")
+            .setIcon("x")
+            .onClick(() => {
+              selection.clearSelection();
+            });
+        });
+
+        menu.addSeparator();
+
+        menu.addItem((item) => {
+          item
+            .setTitle(`Delete ${selectedCount} notes`)
+            .setIcon("trash")
+            .setWarning(true)
+            .onClick(async () => {
+              await selection.deleteSelected();
+            });
+        });
+
+        menu.showAtMouseEvent(e);
+        return;
+      }
+
+      if (selectedCount > 0 && !this.selection?.isSelected(card.path)) {
+        this.selection?.clearSelection();
+      }
 
       menu.addItem((item) => {
         item
@@ -136,7 +212,6 @@ export class CardRenderer {
           });
       });
 
-      const ctx = this.getBoardContext();
       if (ctx) {
         menu.addSeparator();
         for (const col of ctx.columns) {
@@ -146,12 +221,11 @@ export class CardRenderer {
                 .setTitle(`Move to "${col.title}"`)
                 .setIcon("arrow-right")
                 .onClick(async () => {
-                  await this.noteService.moveCardToColumn(
-                    card.file,
-                    ctx.boardFolderPath,
-                    col
+                  await this.dragDropManager.moveCardsBatch(
+                    [card.path],
+                    col.title,
+                    { kind: "end" }
                   );
-                  this.onBoardChange();
                 });
             });
           }

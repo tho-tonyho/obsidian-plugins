@@ -86,9 +86,9 @@ export interface CardData {
 export type ActiveDrag =
   | {
       kind: "card";
-      filePath: string;
+      filePaths: string[];
+      primaryFilePath: string;
       sourceStatus: string;
-      sourceIndex: number;
     }
   | {
       kind: "column";

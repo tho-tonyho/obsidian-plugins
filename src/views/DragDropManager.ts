@@ -1,6 +1,12 @@
 import { Notice } from "obsidian";
 import { ActiveDrag, BoardContext, CardData, StatusColumn } from "../types";
 import { NoteService } from "../services/NoteService";
+import {
+  CardDropTarget,
+  OrderedCardRef,
+  collectMovingCardsInBoardOrder,
+  planBatchCardOrder,
+} from "../services/batchMove";
 
 interface ColumnPointerSession {
   columnId: string;
@@ -32,22 +38,32 @@ export class DragDropManager {
   private getBoardContext: () => BoardContext | null;
   private activeDrag: ActiveDrag | null = null;
   private columnSession: ColumnPointerSession | null = null;
+  private dragGhostEl: HTMLElement | null = null;
   private onBoardChange: () => void;
   private onColumnReorder: (sourceIndex: number, targetIndex: number) => void;
   private onCardOrderChange: (columnId: string, orderedFileNames: string[]) => void;
+  private getSelectedCardPaths: () => ReadonlySet<string>;
+  private onSelectionChange: (paths: readonly string[]) => void;
+  private onReplaceSelectedPath: (oldPath: string, newPath: string) => void;
 
   constructor(
     noteService: NoteService,
     getBoardContext: () => BoardContext | null,
     onBoardChange: () => void,
     onColumnReorder: (sourceIndex: number, targetIndex: number) => void,
-    onCardOrderChange: (columnId: string, orderedFileNames: string[]) => void
+    onCardOrderChange: (columnId: string, orderedFileNames: string[]) => void,
+    getSelectedCardPaths: () => ReadonlySet<string> = () => new Set(),
+    onSelectionChange: (paths: readonly string[]) => void = () => {},
+    onReplaceSelectedPath: (oldPath: string, newPath: string) => void = () => {}
   ) {
     this.noteService = noteService;
     this.getBoardContext = getBoardContext;
     this.onBoardChange = onBoardChange;
     this.onColumnReorder = onColumnReorder;
     this.onCardOrderChange = onCardOrderChange;
+    this.getSelectedCardPaths = getSelectedCardPaths;
+    this.onSelectionChange = onSelectionChange;
+    this.onReplaceSelectedPath = onReplaceSelectedPath;
   }
 
   public getActiveDrag(): ActiveDrag | null {
@@ -309,27 +325,68 @@ export class DragDropManager {
   public attachCardDragHandlers(
     cardEl: HTMLElement,
     card: CardData,
-    cardsInColumn: CardData[],
-    columnIndex: number
+    _cardsInColumn: CardData[],
+    _columnIndex: number
   ) {
     cardEl.setAttribute("draggable", "true");
 
     cardEl.addEventListener("dragstart", (e: DragEvent) => {
       e.stopPropagation();
+
+      const selected = this.getSelectedCardPaths();
+      let movingPaths: string[];
+      if (selected.has(card.path) && selected.size > 1) {
+        movingPaths = Array.from(selected);
+      } else {
+        if (selected.size > 0 && !selected.has(card.path)) {
+          this.onSelectionChange([]);
+        }
+        movingPaths = [card.path];
+      }
+
       this.activeDrag = {
         kind: "card",
-        filePath: card.path,
+        filePaths: movingPaths,
+        primaryFilePath: card.path,
         sourceStatus: card.status,
-        sourceIndex: columnIndex,
       };
 
       if (e.dataTransfer) {
-        e.dataTransfer.setData("text/plain", card.path);
+        e.dataTransfer.setData("text/plain", movingPaths.join("\n"));
         e.dataTransfer.setData("application/x-obsidian-card-path", card.path);
         e.dataTransfer.effectAllowed = "move";
+
+        if (movingPaths.length > 1) {
+          const rect = cardEl.getBoundingClientRect();
+          const ghost = this.createMultiCardDragGhost(
+            cardEl,
+            movingPaths.length
+          );
+          const offsetX = Math.max(
+            0,
+            Math.min(rect.width, e.clientX - rect.left)
+          );
+          const offsetY = Math.max(
+            0,
+            Math.min(rect.height, e.clientY - rect.top)
+          );
+          e.dataTransfer.setDragImage(ghost, offsetX, offsetY);
+        }
       }
 
-      cardEl.classList.add("is-dragging");
+      if (movingPaths.length > 1) {
+        const boardRoot = cardEl.closest(".status-board-root") ?? document;
+        const movingSet = new Set(movingPaths);
+        boardRoot
+          .querySelectorAll<HTMLElement>(".board-card[data-file-path]")
+          .forEach((el) => {
+            if (el.dataset.filePath && movingSet.has(el.dataset.filePath)) {
+              el.classList.add("is-dragging");
+            }
+          });
+      } else {
+        cardEl.classList.add("is-dragging");
+      }
     });
 
     cardEl.addEventListener("dragend", () => {
@@ -371,19 +428,18 @@ export class DragDropManager {
 
       const rect = cardEl.getBoundingClientRect();
       const isTop = e.clientY < rect.top + rect.height / 2;
-      const targetIndex = isTop ? columnIndex : columnIndex + 1;
-      await this.handleCardDrop(
-        this.activeDrag.filePath,
-        card.status,
-        targetIndex
-      );
+      await this.handleCardDrop(this.activeDrag.filePaths, card.status, {
+        kind: "card",
+        targetPath: card.path,
+        position: isTop ? "before" : "after",
+      });
     });
   }
 
   public attachColumnDropHandlers(
     columnCardsEl: HTMLElement,
     columnStatus: string,
-    cardsInColumn: CardData[]
+    _cardsInColumn: CardData[]
   ) {
     columnCardsEl.addEventListener("dragover", (e: DragEvent) => {
       if (this.activeDrag?.kind !== "card") return;
@@ -407,19 +463,155 @@ export class DragDropManager {
       e.preventDefault();
       e.stopPropagation();
 
-      const targetIndex = cardsInColumn.length;
-      await this.handleCardDrop(
-        this.activeDrag.filePath,
-        columnStatus,
-        targetIndex
-      );
+      await this.handleCardDrop(this.activeDrag.filePaths, columnStatus, {
+        kind: "end",
+      });
     });
   }
 
-  private async handleCardDrop(
-    draggedFilePath: string,
+  private createMultiCardDragGhost(
+    sourceCardEl: HTMLElement,
+    count: number
+  ): HTMLElement {
+    this.removeDragGhost();
+
+    const rect = sourceCardEl.getBoundingClientRect();
+    const wrapper = document.createElement("div");
+    wrapper.className = "board-drag-ghost";
+    const columnColor = getComputedStyle(sourceCardEl).getPropertyValue("--board-column-color").trim();
+    if (columnColor) wrapper.style.setProperty("--board-column-color", columnColor);
+    wrapper.style.width = `${Math.max(180, Math.round(rect.width))}px`;
+
+    const backPlate = document.createElement("div");
+    backPlate.className = "board-drag-ghost-stack";
+    wrapper.appendChild(backPlate);
+
+    const cardClone = sourceCardEl.cloneNode(true) as HTMLElement;
+    cardClone.classList.remove("is-dragging", "is-selected", "is-peeked");
+    cardClone.classList.add("board-drag-ghost-card");
+    wrapper.appendChild(cardClone);
+
+    const badge = document.createElement("span");
+    badge.className = "board-drag-ghost-badge";
+    badge.textContent = String(count);
+    wrapper.appendChild(badge);
+
+    document.body.appendChild(wrapper);
+    this.dragGhostEl = wrapper;
+
+    window.setTimeout(() => {
+      if (this.dragGhostEl === wrapper) {
+        this.removeDragGhost();
+      }
+    }, 0);
+
+    return wrapper;
+  }
+
+  private removeDragGhost(): void {
+    if (this.dragGhostEl) {
+      this.dragGhostEl.remove();
+      this.dragGhostEl = null;
+    }
+  }
+
+  public async moveCardsBatch(
+    movingFilePaths: readonly string[],
     targetStatus: string,
-    targetIndex: number
+    dropTarget: CardDropTarget
+  ): Promise<void> {
+    const ctx = this.getBoardContext();
+    if (!ctx) return;
+
+    const targetColumn = ctx.columns.find((col) => col.title === targetStatus);
+    if (!targetColumn) return;
+
+    const allCards = this.noteService.getCardsForBoard(
+      ctx.boardFolderPath,
+      ctx.columns,
+      ctx.cardOrder
+    );
+
+    const cardsByColumnId: Record<string, CardData[]> = {};
+    const refsByColumnId: Record<string, OrderedCardRef[]> = {};
+    for (const col of ctx.columns) {
+      const colCards = allCards.filter((c) => c.status === col.title);
+      cardsByColumnId[col.id] = colCards;
+      refsByColumnId[col.id] = colCards.map((c) => ({
+        path: c.path,
+        fileName: c.file.name,
+      }));
+    }
+
+    const requestedSet = new Set(movingFilePaths);
+    const movingCards = collectMovingCardsInBoardOrder(
+      ctx.columns,
+      cardsByColumnId,
+      requestedSet
+    );
+    if (movingCards.length === 0) return;
+
+    const movingSet = new Set(movingCards.map((c) => c.path));
+    const finalFileNameByOldPath = new Map<string, string>();
+    let movedAcrossColumnCount = 0;
+
+    for (const card of movingCards) {
+      const oldPath = card.path;
+      if (card.status !== targetStatus) {
+        const movedFile = await this.noteService.moveCardToColumn(
+          card.file,
+          ctx.boardFolderPath,
+          targetColumn
+        );
+        finalFileNameByOldPath.set(oldPath, movedFile.name);
+        this.onReplaceSelectedPath(oldPath, movedFile.path);
+        movedAcrossColumnCount++;
+      } else {
+        finalFileNameByOldPath.set(oldPath, card.file.name);
+      }
+    }
+
+    const updatedOrders = planBatchCardOrder({
+      columns: ctx.columns,
+      cardsByColumnId: refsByColumnId,
+      movingPaths: movingSet,
+      targetColumnId: targetColumn.id,
+      dropTarget,
+      finalFileNameByOldPath,
+    });
+
+    let orderChanged = false;
+    for (const [colId, nextNames] of Object.entries(updatedOrders)) {
+      const prevNames = refsByColumnId[colId]?.map((r) => r.fileName) ?? [];
+      if (
+        prevNames.length !== nextNames.length ||
+        prevNames.some((n, idx) => n !== nextNames[idx])
+      ) {
+        orderChanged = true;
+      }
+      this.onCardOrderChange(colId, nextNames);
+    }
+
+    if (movingCards.length === 1) {
+      const only = movingCards[0];
+      if (movedAcrossColumnCount > 0) {
+        new Notice(`Moved "${only.title}" to ${targetStatus}`);
+      } else if (orderChanged) {
+        new Notice(`Reordered "${only.title}" in ${targetStatus}`);
+      }
+    } else if (movedAcrossColumnCount > 0) {
+      new Notice(`Moved ${movingCards.length} notes to ${targetStatus}`);
+    } else if (orderChanged) {
+      new Notice(`Reordered ${movingCards.length} notes in ${targetStatus}`);
+    }
+
+    this.onBoardChange();
+  }
+
+  private async handleCardDrop(
+    draggedFilePaths: readonly string[],
+    targetStatus: string,
+    dropTarget: CardDropTarget
   ) {
     const dragState = this.activeDrag;
     this.cleanupDragVisuals();
@@ -427,67 +619,8 @@ export class DragDropManager {
 
     if (!dragState || dragState.kind !== "card") return;
 
-    const ctx = this.getBoardContext();
-    if (!ctx) return;
-
-    const targetColumn = ctx.columns.find((col) => col.title === targetStatus);
-    if (!targetColumn) return;
-
     try {
-      const allCards = this.noteService.getCardsForBoard(
-        ctx.boardFolderPath,
-        ctx.columns,
-        ctx.cardOrder
-      );
-      const draggedCard = allCards.find((c) => c.path === draggedFilePath);
-      if (!draggedCard) return;
-
-      const isStatusChange = draggedCard.status !== targetStatus;
-      const prevStatus = draggedCard.status;
-
-      const targetColumnCards = allCards.filter(
-        (c) => c.status === targetStatus && c.path !== draggedFilePath
-      );
-
-      const clampedIndex = Math.max(
-        0,
-        Math.min(targetIndex, targetColumnCards.length)
-      );
-
-      let movedFile = draggedCard.file;
-      if (isStatusChange) {
-        movedFile = await this.noteService.moveCardToColumn(
-          draggedCard.file,
-          ctx.boardFolderPath,
-          targetColumn
-        );
-      }
-
-      targetColumnCards.splice(clampedIndex, 0, draggedCard);
-      this.onCardOrderChange(
-        targetColumn.id,
-        targetColumnCards.map((c) =>
-          c === draggedCard ? movedFile.name : c.file.name
-        )
-      );
-
-      if (isStatusChange) {
-        const sourceColumn = ctx.columns.find((col) => col.title === prevStatus);
-        if (sourceColumn) {
-          const sourceColumnCards = allCards.filter(
-            (c) => c.status === prevStatus && c.path !== draggedFilePath
-          );
-          this.onCardOrderChange(
-            sourceColumn.id,
-            sourceColumnCards.map((c) => c.file.name)
-          );
-        }
-        new Notice(`Moved "${draggedCard.title}" to ${targetStatus}`);
-      } else {
-        new Notice(`Reordered "${draggedCard.title}" in ${targetStatus}`);
-      }
-
-      this.onBoardChange();
+      await this.moveCardsBatch(draggedFilePaths, targetStatus, dropTarget);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       new Notice(`Failed to update card: ${message}`);
@@ -495,6 +628,7 @@ export class DragDropManager {
   }
 
   public cleanupDragVisuals() {
+    this.removeDragGhost();
     if (this.columnSession) {
       this.detachColumnListeners(this.columnSession);
       this.columnSession.floatingEl?.remove();
